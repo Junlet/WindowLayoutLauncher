@@ -47,6 +47,8 @@ namespace WindowLayoutLauncher
             return text;
         }
 
+
+
         static void Main(string[] args)
         {
             try
@@ -4693,18 +4695,22 @@ namespace WindowLayoutLauncher
 
     public static class UiTheme
     {
-        public static readonly Color WindowTop = Color.FromArgb(229, 237, 243);
-        public static readonly Color WindowBottom = Color.FromArgb(209, 220, 229);
-        public static readonly Color Panel = Color.FromArgb(226, 235, 241);
-        public static readonly Color PanelLight = Color.FromArgb(238, 244, 248);
-        public static readonly Color Ink = Color.FromArgb(28, 41, 56);
-        public static readonly Color Muted = Color.FromArgb(96, 111, 128);
-        public static readonly Color Blue = Color.FromArgb(48, 126, 255);
-        public static readonly Color BlueDark = Color.FromArgb(25, 93, 222);
-        public static readonly Color Cyan = Color.FromArgb(65, 213, 207);
-        public static readonly Color Amber = Color.FromArgb(236, 170, 28);
-        public static readonly Color Border = Color.FromArgb(195, 208, 220);
-        public static readonly Color Selection = Color.FromArgb(215, 226, 237);
+        public static readonly Color WindowTop = Color.FromArgb(249, 251, 254);
+        public static readonly Color WindowBottom = Color.FromArgb(235, 240, 247);
+        public static readonly Color Panel = Color.FromArgb(255, 255, 255);
+        public static readonly Color PanelLight = Color.FromArgb(244, 247, 251);
+        public static readonly Color Ink = Color.FromArgb(22, 32, 46);
+        public static readonly Color Muted = Color.FromArgb(100, 116, 139);
+        public static readonly Color Blue = Color.FromArgb(37, 99, 235);
+        public static readonly Color BlueDark = Color.FromArgb(29, 78, 216);
+        public static readonly Color Cyan = Color.FromArgb(20, 184, 166);
+        public static readonly Color Amber = Color.FromArgb(245, 158, 11);
+        public static readonly Color Border = Color.FromArgb(226, 232, 240);
+        public static readonly Color BorderStrong = Color.FromArgb(203, 213, 225);
+        public static readonly Color Selection = Color.FromArgb(235, 242, 252);
+        public static readonly Color SoftBlue = Color.FromArgb(239, 246, 255);
+        public static readonly Color Red = Color.FromArgb(220, 38, 38);
+        public static readonly Color Green = Color.FromArgb(22, 163, 74);
 
         public static GraphicsPath RoundedRect(Rectangle rect, int radius)
         {
@@ -4744,13 +4750,14 @@ namespace WindowLayoutLauncher
         }
     }
 
+    /// <summary>白色圆角面板：多层柔和投影 + 浅灰描边，替代旧版半透明玻璃底板。</summary>
     public class GlassPanel : Panel
     {
         public int Radius { get; set; }
 
         public GlassPanel()
         {
-            Radius = 22;
+            Radius = 18;
             FillColor = UiTheme.Panel;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
@@ -4760,24 +4767,203 @@ namespace WindowLayoutLauncher
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var rect = new Rectangle(9, 9, Width - 18, Height - 18);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var rect = new Rectangle(8, 7, Width - 16, Height - 15);
             using (var path = UiTheme.RoundedRect(rect, Radius))
-            using (var lightPath = UiTheme.RoundedRect(new Rectangle(rect.X - 3, rect.Y - 3, rect.Width, rect.Height), Radius))
-            using (var darkPath = UiTheme.RoundedRect(new Rectangle(rect.X + 6, rect.Y + 7, rect.Width, rect.Height), Radius))
-            using (var light = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
-            using (var shadow = new SolidBrush(Color.FromArgb(35, 118, 135, 155)))
-            using (var fill = new SolidBrush(FillColor))
-            using (var pen = new Pen(Color.FromArgb(150, 255, 255, 255)))
-            using (var edge = new Pen(Color.FromArgb(80, 164, 181, 198)))
             {
-                e.Graphics.FillPath(light, lightPath);
-                e.Graphics.FillPath(shadow, darkPath);
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(pen, path);
-                e.Graphics.DrawPath(edge, path);
+                // 柔和的多层投影
+                for (int i = 3; i >= 1; i--)
+                {
+                    var shadowRect = new Rectangle(rect.X - i, rect.Y + 1 + i, rect.Width + i * 2, rect.Height + i);
+                    using (var shadowPath = UiTheme.RoundedRect(shadowRect, Radius + i))
+                    using (var shadow = new SolidBrush(Color.FromArgb(i == 3 ? 10 : i == 2 ? 14 : 18, 30, 50, 80)))
+                    {
+                        g.FillPath(shadow, shadowPath);
+                    }
+                }
+                using (var fill = new SolidBrush(FillColor))
+                using (var pen = new Pen(Color.FromArgb(226, 232, 240), 1F))
+                {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
+                }
             }
             base.OnPaint(e);
+        }
+    }
+
+    /// <summary>统一风格的圆角输入/卡片容器：白底、浅灰描边，聚焦时描边变蓝。</summary>
+    public class FieldPanel : Panel
+    {
+        private bool focused;
+
+        public int Radius { get; set; }
+        public Color BorderColor { get; set; }
+        public Color FocusBorderColor { get; set; }
+        public Color FillColor { get; set; }
+
+        public bool IsFocused
+        {
+            get { return focused; }
+            set
+            {
+                if (focused == value) return;
+                focused = value;
+                Invalidate();
+            }
+        }
+
+        public FieldPanel()
+        {
+            Radius = 8;
+            BorderColor = Color.FromArgb(212, 222, 233);
+            FocusBorderColor = UiTheme.Blue;
+            FillColor = Color.White;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = FillColor;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            // 背景与描边在 OnPaint 中一次画完，避免圆角外出现方块
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            Color outer = Parent != null ? Parent.BackColor : UiTheme.WindowTop;
+            if (outer.A == 0) outer = UiTheme.WindowTop;
+            g.Clear(outer);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var path = UiTheme.RoundedRect(rect, Radius))
+            using (var fill = new SolidBrush(FillColor))
+            using (var pen = new Pen(focused ? FocusBorderColor : BorderColor, focused ? 1.6F : 1F))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(pen, path);
+            }
+        }
+    }
+
+    /// <summary>把系统输入控件套进统一的圆角白底边框里。</summary>
+    public static class UiStyle
+    {
+        public static FieldPanel AddTextBox(Control parent, TextBox box, int x, int y, int width, int height)
+        {
+            var frame = new FieldPanel();
+            frame.SetBounds(x, y, width, height);
+            int padTop = Math.Max(3, (height - 24) / 2);
+            frame.Padding = new Padding(9, padTop, 9, 3);
+            box.BorderStyle = BorderStyle.None;
+            box.BackColor = Color.White;
+            box.ForeColor = UiTheme.Ink;
+            box.Dock = DockStyle.Fill;
+            box.Enter += (s, e) => frame.IsFocused = true;
+            box.Leave += (s, e) => frame.IsFocused = false;
+            frame.Controls.Add(box);
+            parent.Controls.Add(frame);
+            return frame;
+        }
+
+        public static FieldPanel AddMultilineBox(Control parent, TextBox box, int x, int y, int width, int height)
+        {
+            var frame = new FieldPanel();
+            frame.SetBounds(x, y, width, height);
+            frame.Padding = new Padding(8, 5, 4, 5);
+            box.Multiline = true;
+            box.ScrollBars = ScrollBars.Vertical;
+            box.BorderStyle = BorderStyle.None;
+            box.BackColor = Color.White;
+            box.ForeColor = UiTheme.Ink;
+            box.Dock = DockStyle.Fill;
+            box.Enter += (s, e) => frame.IsFocused = true;
+            box.Leave += (s, e) => frame.IsFocused = false;
+            frame.Controls.Add(box);
+            parent.Controls.Add(frame);
+            return frame;
+        }
+
+        public static FieldPanel AddListBox(Control parent, ListBox list, int x, int y, int width, int height)
+        {
+            var frame = new FieldPanel();
+            frame.SetBounds(x, y, width, height);
+            frame.Padding = new Padding(3, 3, 3, 3);
+            list.BorderStyle = BorderStyle.None;
+            list.BackColor = Color.White;
+            list.ForeColor = UiTheme.Ink;
+            list.DrawMode = DrawMode.OwnerDrawFixed;
+            list.ItemHeight = 30;
+            list.IntegralHeight = false;
+            list.Dock = DockStyle.Fill;
+            list.DrawItem += DrawListItem;
+            list.Enter += (s, e) => { frame.IsFocused = true; list.Invalidate(); };
+            list.Leave += (s, e) => { frame.IsFocused = false; list.Invalidate(); };
+            frame.Controls.Add(list);
+            parent.Controls.Add(frame);
+            return frame;
+        }
+
+        public static FieldPanel AddCard(Control parent, int x, int y, int width, int height)
+        {
+            var frame = new FieldPanel();
+            frame.SetBounds(x, y, width, height);
+            frame.Radius = 10;
+            frame.BorderColor = Color.FromArgb(226, 232, 240);
+            frame.FocusBorderColor = Color.FromArgb(226, 232, 240);
+            frame.FillColor = Color.White;
+            frame.Padding = new Padding(0);
+            parent.Controls.Add(frame);
+            return frame;
+        }
+
+        public static void StyleComboBox(ComboBox combo)
+        {
+            combo.FlatStyle = FlatStyle.Flat;
+            combo.BackColor = Color.White;
+            combo.ForeColor = UiTheme.Ink;
+        }
+
+        public static FieldPanel AddComboBox(Control parent, ComboBox combo, int x, int y, int width, int height)
+        {
+            var frame = new FieldPanel();
+            frame.SetBounds(x, y, width, height);
+            frame.Padding = new Padding(8, Math.Max(2, (height - 24) / 2), 4, 2);
+            combo.FlatStyle = FlatStyle.Flat;
+            combo.BackColor = Color.White;
+            combo.ForeColor = UiTheme.Ink;
+            combo.Dock = DockStyle.Fill;
+            frame.Controls.Add(combo);
+            parent.Controls.Add(frame);
+            return frame;
+        }
+
+        private static void DrawListItem(object sender, DrawItemEventArgs e)
+        {
+            var list = sender as ListBox;
+            if (list == null) return;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var back = new SolidBrush(Color.White))
+            {
+                g.FillRectangle(back, e.Bounds);
+            }
+            if (e.Index < 0 || e.Index >= list.Items.Count) return;
+            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            if (selected)
+            {
+                var pill = new Rectangle(e.Bounds.X + 2, e.Bounds.Y + 2, Math.Max(8, e.Bounds.Width - 5), Math.Max(8, e.Bounds.Height - 4));
+                using (var path = UiTheme.RoundedRect(pill, 6))
+                using (var fill = new SolidBrush(list.Focused ? Color.FromArgb(233, 242, 255) : Color.FromArgb(241, 245, 249)))
+                {
+                    g.FillPath(fill, path);
+                }
+            }
+            string text = list.GetItemText(list.Items[e.Index]);
+            var textRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y, Math.Max(10, e.Bounds.Width - 16), e.Bounds.Height);
+            TextRenderer.DrawText(g, text, list.Font, textRect, selected ? UiTheme.BlueDark : UiTheme.Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -4920,8 +5106,8 @@ namespace WindowLayoutLauncher
             int maxScroll = MaxScroll;
             int thumbTop = maxScroll <= 0 ? 0 : (int)Math.Round((trackHeight - thumbHeight) * (double)scrollY / maxScroll);
             int x = ClientSize.Width - 7;
-            using (var track = new SolidBrush(Color.FromArgb(70, 140, 160, 185)))
-            using (var thumb = new SolidBrush(Color.FromArgb(190, 120, 142, 168)))
+            using (var track = new SolidBrush(Color.FromArgb(235, 240, 247)))
+            using (var thumb = new SolidBrush(Color.FromArgb(196, 208, 222)))
             {
                 g.FillRectangle(track, x, 2, 3, trackHeight - 4);
                 g.FillRectangle(thumb, x, thumbTop + 2, 3, Math.Max(10, thumbHeight - 4));
@@ -5057,6 +5243,7 @@ namespace WindowLayoutLauncher
         private bool down;
 
         public bool Primary { get; set; }
+        public bool Ghost { get; set; }
         public Color SurfaceColor { get; set; }
 
         public GlassButton()
@@ -5100,52 +5287,80 @@ namespace WindowLayoutLauncher
             base.OnMouseUp(e);
         }
 
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Invalidate();
+        }
+
         protected override void OnPaint(PaintEventArgs pevent)
         {
-            pevent.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            var g = pevent.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             if (SurfaceColor.A == 0)
             {
                 // 透明底：按主窗口的竖向渐变填充按钮背景，避免出现矩形色块或透明绘制伪影。
-                PaintWindowGradient(pevent.Graphics);
+                PaintWindowGradient(g);
             }
             else
             {
-                pevent.Graphics.Clear(SurfaceColor);
+                g.Clear(SurfaceColor);
             }
-            var rect = new Rectangle(4, 4, Width - 9, Height - 9);
+
+            var rect = new Rectangle(1, 1, Math.Max(1, Width - 3), Math.Max(1, Height - 3));
+            int radius = Math.Min(10, Math.Max(4, rect.Height / 3));
             Color fill;
             Color text;
             Color border;
-            if (Primary)
+            if (!Enabled)
             {
-                fill = down ? UiTheme.BlueDark : hover ? Color.FromArgb(66, 142, 255) : UiTheme.Blue;
+                if (Ghost)
+                {
+                    fill = Color.FromArgb(0, 0, 0, 0);
+                    text = Color.FromArgb(165, 175, 190);
+                    border = Color.FromArgb(0, 0, 0, 0);
+                }
+                else if (Primary)
+                {
+                    fill = Color.FromArgb(188, 206, 242);
+                    text = Color.White;
+                    border = Color.FromArgb(0, 0, 0, 0);
+                }
+                else
+                {
+                    fill = Color.FromArgb(244, 247, 251);
+                    text = Color.FromArgb(165, 175, 190);
+                    border = Color.FromArgb(226, 232, 240);
+                }
+            }
+            else if (Primary)
+            {
+                fill = down ? Color.FromArgb(30, 64, 175) : hover ? UiTheme.BlueDark : UiTheme.Blue;
                 text = Color.White;
-                border = Color.FromArgb(100, 255, 255, 255);
+                border = Color.FromArgb(0, 0, 0, 0);
+            }
+            else if (Ghost)
+            {
+                fill = down ? Color.FromArgb(226, 234, 244) : hover ? Color.FromArgb(236, 242, 249) : Color.FromArgb(0, 0, 0, 0);
+                text = UiTheme.Ink;
+                border = Color.FromArgb(0, 0, 0, 0);
             }
             else
             {
-                fill = down ? Color.FromArgb(214, 225, 234) : hover ? Color.FromArgb(232, 240, 246) : UiTheme.PanelLight;
+                fill = down ? Color.FromArgb(233, 240, 248) : hover ? Color.FromArgb(246, 249, 253) : Color.White;
                 text = UiTheme.Ink;
-                border = Color.FromArgb(130, 255, 255, 255);
+                border = hover ? Color.FromArgb(190, 203, 218) : Color.FromArgb(212, 222, 233);
             }
 
-            using (var path = UiTheme.RoundedRect(rect, 16))
-            using (var lightPath = UiTheme.RoundedRect(new Rectangle(rect.X - 2, rect.Y - 2, rect.Width, rect.Height), 16))
-            using (var darkPath = UiTheme.RoundedRect(new Rectangle(rect.X + 3, rect.Y + 4, rect.Width, rect.Height), 16))
-            using (var light = new SolidBrush(Color.FromArgb(Primary ? 50 : 115, 255, 255, 255)))
-            using (var shadow = new SolidBrush(Color.FromArgb(Primary ? 30 : 42, 112, 130, 150)))
+            using (var path = UiTheme.RoundedRect(rect, radius))
             using (var brush = new SolidBrush(fill))
-            using (var pen = new Pen(border))
+            using (var pen = new Pen(border, 1F))
             {
-                if (!down)
-                {
-                    pevent.Graphics.FillPath(light, lightPath);
-                    pevent.Graphics.FillPath(shadow, darkPath);
-                }
-                pevent.Graphics.FillPath(brush, path);
-                pevent.Graphics.DrawPath(pen, path);
-                TextRenderer.DrawText(pevent.Graphics, Text, Font, rect, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                if (fill.A > 0) g.FillPath(brush, path);
+                if (border.A > 0) g.DrawPath(pen, path);
             }
+            TextRenderer.DrawText(g, Text, Font, rect, text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
 
         /// <summary>用主窗口同款竖向渐变填充当前按钮区域（按按钮在主窗口客户区中的纵向位置取样）。</summary>
@@ -5189,8 +5404,6 @@ namespace WindowLayoutLauncher
         private GlassButton moreButton;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
-        private ContextMenuStrip cardMenu;
-        private ContextMenuStrip moreMenu;
         private ToolTip listTip;
         private Font listNameFont;
         private Font listMetaFont;
@@ -5224,7 +5437,7 @@ namespace WindowLayoutLauncher
         private const int MouseHoldMoveTolerance = 9;
         private readonly Dictionary<int, string> hotkeyMap = new Dictionary<int, string>();
         private QuickPanelForm quickPanel;
-        private ToolStripMenuItem quickPanelMenuItem;
+        private string quickPanelTriggerText = "";
         private ToolStripMenuItem trayPanelItem;
         private string panelHotkeyFailed = "";
         private string panelHotkeyError = "";
@@ -5287,14 +5500,14 @@ namespace WindowLayoutLauncher
             var root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
             root.BackColor = Color.Transparent;
-            root.Padding = new Padding(38, 28, 38, 26);
+            root.Padding = new Padding(34, 24, 34, 20);
             root.ColumnCount = 1;
             root.RowCount = 5;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
             Controls.Add(root);
 
             var titleBar = new TableLayoutPanel();
@@ -5313,7 +5526,7 @@ namespace WindowLayoutLauncher
             titleLabel = new Label();
             titleLabel.Text = "窗口管理器";
             titleLabel.Dock = DockStyle.Fill;
-            titleLabel.Font = new Font("Microsoft YaHei UI", 14.5F, FontStyle.Bold);
+            titleLabel.Font = new Font("Microsoft YaHei UI", 17F, FontStyle.Bold);
             titleLabel.ForeColor = UiTheme.Ink;
             titleLabel.BackColor = Color.Transparent;
             titleLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -5322,23 +5535,24 @@ namespace WindowLayoutLauncher
 
             var saveButton = AddButton(titleBar, "保存为新布局", 0, 0, true, (s, e) => SaveNew());
             saveButton.Dock = DockStyle.Fill;
-            saveButton.Margin = new Padding(6, 4, 0, 4);
+            saveButton.Margin = new Padding(8, 4, 0, 6);
             titleBar.Controls.Add(saveButton, 1, 0);
 
             var quickButton = AddButton(titleBar, "快速保存", 0, 0, false, (s, e) => SaveNewQuick());
             quickButton.Dock = DockStyle.Fill;
-            quickButton.Margin = new Padding(8, 4, 0, 4);
+            quickButton.Margin = new Padding(8, 4, 0, 6);
             titleBar.Controls.Add(quickButton, 2, 0);
 
             moreButton = AddButton(titleBar, "更多 ▾", 0, 0, false, (s, e) => ShowMoreMenu());
+            moreButton.Ghost = true;
             moreButton.Dock = DockStyle.Fill;
-            moreButton.Margin = new Padding(8, 4, 0, 4);
+            moreButton.Margin = new Padding(6, 4, 0, 6);
             titleBar.Controls.Add(moreButton, 3, 0);
 
             sectionLabel = new Label();
             sectionLabel.Text = "选择一个工作布局";
             sectionLabel.Dock = DockStyle.Fill;
-            sectionLabel.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
+            sectionLabel.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold);
             sectionLabel.ForeColor = UiTheme.Ink;
             sectionLabel.BackColor = Color.Transparent;
             sectionLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -5359,17 +5573,17 @@ namespace WindowLayoutLauncher
             body.RowCount = 1;
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            body.Margin = new Padding(0, 8, 0, 10);
+            body.Margin = new Padding(0, 10, 0, 12);
             root.Controls.Add(body, 0, 3);
 
             card = new GlassPanel();
             card.Dock = DockStyle.Fill;
             card.Margin = new Padding(0);
-            card.Padding = new Padding(22);
+            card.Padding = new Padding(16, 14, 16, 12);
             card.FillColor = UiTheme.Panel;
             body.Controls.Add(card, 0, 0);
 
-            listNameFont = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
+            listNameFont = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold);
             listMetaFont = new Font("Microsoft YaHei UI", 8.5F);
 
             listBox = new LayoutCardList();
@@ -5400,39 +5614,20 @@ namespace WindowLayoutLauncher
                     RefreshLayouts();
                     e.Handled = true;
                 }
+                else if (e.KeyCode == Keys.Apps || (e.KeyCode == Keys.F10 && e.Shift))
+                {
+                    var cardRect = listBox.GetItemRectangle(listBox.SelectedIndex);
+                    if (!cardRect.IsEmpty)
+                    {
+                        ShowCardMenuAt(listBox.PointToScreen(new Point(cardRect.X + 48, cardRect.Y + 36)));
+                    }
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
             };
             card.Controls.Add(listBox);
 
-            // 卡片右键菜单：只放与这张布局相关的操作
-            cardMenu = new ContextMenuStrip();
-            cardMenu.Font = new Font("Microsoft YaHei UI", 9F);
-            cardMenu.ShowImageMargin = false;
-            cardMenu.Opening += (s, e) =>
-            {
-                if (SelectedLayout() == null)
-                {
-                    e.Cancel = true;
-                    return;
-                }
-                BuildCardMenu();
-            };
-            listBox.ContextMenuStrip = cardMenu;
-
-            // “更多”菜单：全局操作（与单张布局无关）
-            moreMenu = new ContextMenuStrip();
-            moreMenu.Font = new Font("Microsoft YaHei UI", 9F);
-            moreMenu.ShowImageMargin = false;
-            moreMenu.Items.Add("导入布局 JSON…", null, (s, e) => ImportLayout());
-            moreMenu.Items.Add("打开布局文件夹", null, (s, e) => Process.Start("explorer.exe", manager.LayoutDir));
-            moreMenu.Items.Add("刷新布局 (F5)", null, (s, e) => RefreshLayouts());
-            moreMenu.Items.Add(new ToolStripSeparator());
-            quickPanelMenuItem = new ToolStripMenuItem("快捷布局面板…");
-            quickPanelMenuItem.Click += (s, e) => ShowQuickPanelSettings();
-            moreMenu.Items.Add(quickPanelMenuItem);
-            moreMenu.Items.Add("布局快捷键…", null, (s, e) => ShowHotkeys());
-            moreMenu.Items.Add("不保存的窗口…", null, (s, e) => ShowExcludedWindows());
-            moreMenu.Items.Add(new ToolStripSeparator());
-            moreMenu.Items.Add("关于 / 检查更新", null, (s, e) => ShowAbout());
+            // 卡片右键菜单与“更多”菜单均改为自绘弹层（PopupMenuForm），在显示时按当前状态构建菜单项。
 
             var footer = new TableLayoutPanel();
             footer.Dock = DockStyle.Fill;
@@ -5458,7 +5653,7 @@ namespace WindowLayoutLauncher
             rightClickHint.Text = "在布局卡片上单击右键可打开菜单 · 双击可开始工作";
             rightClickHint.AutoSize = true;
             rightClickHint.Anchor = AnchorStyles.Right;
-            rightClickHint.ForeColor = Color.FromArgb(104, 120, 138);
+            rightClickHint.ForeColor = UiTheme.Muted;
             rightClickHint.BackColor = Color.Transparent;
             rightClickHint.Font = new Font("Microsoft YaHei UI", 8.5F);
             rightClickHint.TextAlign = ContentAlignment.MiddleRight;
@@ -5501,53 +5696,63 @@ namespace WindowLayoutLauncher
 
         private void ShowMoreMenu()
         {
-            if (moreButton == null || moreMenu == null) return;
-            moreMenu.Show(moreButton, new Point(moreButton.Width, moreButton.Height + 2), ToolStripDropDownDirection.BelowLeft);
+            if (moreButton == null) return;
+            var entries = BuildMoreMenuEntries();
+            var anchor = moreButton.PointToScreen(new Point(moreButton.Width, moreButton.Height + 4));
+            PopupMenuForm.ShowMenu(this, entries, anchor, true);
         }
 
-        /// <summary>按当前选中的布局重建右键菜单（开始、覆盖、重命名、网页地址、导出、快捷键、删除）。</summary>
-        private void BuildCardMenu()
+        /// <summary>“更多”菜单项：全局操作（与单张布局无关）。</summary>
+        private List<PopupMenuEntry> BuildMoreMenuEntries()
         {
-            if (cardMenu == null) return;
-            cardMenu.Items.Clear();
+            var entries = new List<PopupMenuEntry>();
+            entries.Add(PopupMenuEntry.Item("导入布局 JSON…", "import", (Action)(() => ImportLayout())));
+            entries.Add(PopupMenuEntry.Item("打开布局文件夹", "folder", (Action)(() => Process.Start("explorer.exe", manager.LayoutDir))));
+            entries.Add(PopupMenuEntry.Item("刷新布局", "refresh", (Action)(() => RefreshLayouts())).WithHint("F5"));
+            entries.Add(PopupMenuEntry.Separator());
+            entries.Add(PopupMenuEntry.Item("快捷布局面板…", "panel", (Action)(() => ShowQuickPanelSettings())).WithHint(quickPanelTriggerText));
+            entries.Add(PopupMenuEntry.Item("布局快捷键…", "keyboard", (Action)(() => ShowHotkeys())));
+            entries.Add(PopupMenuEntry.Item("不保存的窗口…", "ban", (Action)(() => ShowExcludedWindows())));
+            entries.Add(PopupMenuEntry.Separator());
+            entries.Add(PopupMenuEntry.Item("关于 / 检查更新", "info", (Action)(() => ShowAbout())));
+            return entries;
+        }
+
+        /// <summary>在指定屏幕坐标弹出布局卡片右键菜单。</summary>
+        private void ShowCardMenuAt(Point screenPoint)
+        {
             var selected = SelectedLayout();
             if (selected == null) return;
+            var entries = BuildCardMenuEntries(selected);
+            PopupMenuForm.ShowMenu(this, entries, screenPoint, false);
+        }
+
+        /// <summary>按选中的布局构建右键菜单项（开始、覆盖、重命名、网页地址、导出、快捷键、删除）。</summary>
+        private List<PopupMenuEntry> BuildCardMenuEntries(LayoutSummary selected)
+        {
+            var entries = new List<PopupMenuEntry>();
+            if (selected == null) return entries;
 
             var mode = string.IsNullOrWhiteSpace(selected.TaskMode) ? "工作" : selected.TaskMode;
-            var startItem = new ToolStripMenuItem("开始" + mode + (string.IsNullOrWhiteSpace(selected.Hotkey) ? "" : "（" + selected.Hotkey + "）"));
-            startItem.Font = new Font(cardMenu.Font, FontStyle.Bold);
-            startItem.Click += (s, e) => RestoreSelected();
-            cardMenu.Items.Add(startItem);
+            string hotkey = string.IsNullOrWhiteSpace(selected.Hotkey) ? "" : HotkeyUtil.Normalize(selected.Hotkey);
+            entries.Add(PopupMenuEntry.Primary("开始" + mode, "play", (Action)(() => RestoreSelected())).WithHint(hotkey));
+            entries.Add(PopupMenuEntry.Item("用当前窗口覆盖此布局…", "refresh", (Action)(() => OverwriteSelected())));
+            entries.Add(PopupMenuEntry.Item("重命名布局…", "edit", (Action)(() => RenameSelected())));
 
-            var overwriteItem = new ToolStripMenuItem("用当前窗口覆盖此布局…");
-            overwriteItem.Click += (s, e) => OverwriteSelected();
-            cardMenu.Items.Add(overwriteItem);
+            var urls = PopupMenuEntry.Item("网页地址…", "globe", (Action)(() => EditBrowserUrls()));
+            if (selected.Quick)
+            {
+                urls.Enabled = false;
+                urls.Hint = "快速模式不含网址";
+            }
+            entries.Add(urls);
 
-            var renameItem = new ToolStripMenuItem("重命名布局…");
-            renameItem.Click += (s, e) => RenameSelected();
-            cardMenu.Items.Add(renameItem);
-
-            var urlsItem = new ToolStripMenuItem("网页地址…");
-            urlsItem.Enabled = !selected.Quick;
-            urlsItem.ToolTipText = selected.Quick ? "快速模式保存的布局不记录网页地址" : "查看或修改这个布局保存的浏览器网页";
-            urlsItem.Click += (s, e) => EditBrowserUrls();
-            cardMenu.Items.Add(urlsItem);
-
-            var exportItem = new ToolStripMenuItem("导出 JSON…");
-            exportItem.Click += (s, e) => ExportSelected();
-            cardMenu.Items.Add(exportItem);
-
-            cardMenu.Items.Add(new ToolStripSeparator());
-
-            var hotkeyItem = new ToolStripMenuItem("布局快捷键…");
-            hotkeyItem.Click += (s, e) => ShowHotkeys();
-            cardMenu.Items.Add(hotkeyItem);
-
-            cardMenu.Items.Add(new ToolStripSeparator());
-
-            var deleteItem = new ToolStripMenuItem("删除布局…");
-            deleteItem.Click += (s, e) => DeleteSelected();
-            cardMenu.Items.Add(deleteItem);
+            entries.Add(PopupMenuEntry.Item("导出 JSON…", "export", (Action)(() => ExportSelected())));
+            entries.Add(PopupMenuEntry.Separator());
+            entries.Add(PopupMenuEntry.Item("布局快捷键…", "keyboard", (Action)(() => ShowHotkeys())));
+            entries.Add(PopupMenuEntry.Separator());
+            entries.Add(PopupMenuEntry.Danger("删除布局…", "trash", (Action)(() => DeleteSelected())));
+            return entries;
         }
 
         private void ShowAbout()
@@ -5900,10 +6105,7 @@ namespace WindowLayoutLauncher
         private void UpdateQuickPanelMenuLabels(QuickPanelConfig config)
         {
             var trigger = QuickPanelTrigger.Describe(config);
-            if (quickPanelMenuItem != null)
-            {
-                quickPanelMenuItem.Text = trigger == "未设置" ? "快捷布局面板（未设置触发方式）…" : "快捷布局面板（" + trigger + "）…";
-            }
+            quickPanelTriggerText = trigger == "未设置" ? "" : trigger;
             if (trayPanelItem != null)
             {
                 trayPanelItem.Text = trigger == "未设置" ? "打开快捷布局面板" : "打开快捷布局面板（" + trigger + "）";
@@ -6663,6 +6865,15 @@ namespace WindowLayoutLauncher
 
         private void LayoutListMouseUp(object sender, MouseEventArgs e)
         {
+            if (e.Button == MouseButtons.Right)
+            {
+                // 右键抬起时在指针位置弹出卡片菜单；只有点在卡片上才弹出
+                if (listBox.IndexFromPoint(e.Location) >= 0)
+                {
+                    ShowCardMenuAt(listBox.PointToScreen(e.Location));
+                }
+                return;
+            }
             if (pressedIconIndex == -1) return;
             int old = pressedIconIndex;
             pressedIconIndex = -1;
@@ -6684,48 +6895,49 @@ namespace WindowLayoutLauncher
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var item = listBox.Items[index];
             var rect = GetCardRect(bounds);
+
             if (selected)
             {
-                // 选中态：蓝色外发光 + 更深的投影，让当前卡片明显“浮”起来
-                for (int i = 2; i >= 1; i--)
+                // 选中态：柔和蓝色光晕 + 投影，让当前卡片明显“浮”起来
+                for (int i = 3; i >= 1; i--)
                 {
-                    var glowRect = Rectangle.Inflate(rect, i, i);
-                    using (var glowPath = UiTheme.RoundedRect(glowRect, 15))
-                    using (var glow = new SolidBrush(Color.FromArgb(i == 2 ? 30 : 58, UiTheme.Blue)))
+                    var glowRect = new Rectangle(rect.X - i, rect.Y - i + 1, rect.Width + i * 2, rect.Height + i * 2 + 1);
+                    using (var glowPath = UiTheme.RoundedRect(glowRect, 13 + i))
+                    using (var glow = new SolidBrush(Color.FromArgb(i == 3 ? 14 : i == 2 ? 22 : 30, UiTheme.Blue)))
                     {
                         g.FillPath(glow, glowPath);
                     }
                 }
-            }
-            using (var path = UiTheme.RoundedRect(rect, 14))
-            using (var lightPath = UiTheme.RoundedRect(new Rectangle(rect.X - 2, rect.Y - 2, rect.Width, rect.Height), 14))
-            using (var darkPath = UiTheme.RoundedRect(new Rectangle(rect.X + 3, rect.Y + (selected ? 5 : 4), rect.Width, rect.Height), 14))
-            using (var light = new SolidBrush(Color.FromArgb(selected ? 150 : 50, 255, 255, 255)))
-            using (var shadow = new SolidBrush(selected ? Color.FromArgb(88, 44, 84, 140) : Color.FromArgb(0, 112, 130, 150)))
-            using (var fillBrush = selected
-                ? (Brush)new LinearGradientBrush(new Rectangle(rect.X, rect.Y - 1, rect.Width, rect.Height + 2), Color.FromArgb(228, 239, 255), Color.FromArgb(196, 218, 250), LinearGradientMode.Vertical)
-                : new SolidBrush(UiTheme.Panel))
-            using (var border = new Pen(selected ? Color.FromArgb(225, 48, 126, 255) : Color.FromArgb(70, 255, 255, 255), selected ? 1.8F : 1F))
-            {
-                if (selected)
+                using (var shadowPath = UiTheme.RoundedRect(new Rectangle(rect.X + 1, rect.Y + 4, rect.Width - 2, rect.Height - 1), 12))
+                using (var shadow = new SolidBrush(Color.FromArgb(36, UiTheme.BlueDark)))
                 {
-                    g.FillPath(light, lightPath);
-                    g.FillPath(shadow, darkPath);
+                    g.FillPath(shadow, shadowPath);
                 }
+            }
+            else
+            {
+                using (var shadowPath = UiTheme.RoundedRect(new Rectangle(rect.X + 1, rect.Y + 2, rect.Width - 2, rect.Height - 1), 12))
+                using (var shadow = new SolidBrush(Color.FromArgb(14, 30, 50, 80)))
+                {
+                    g.FillPath(shadow, shadowPath);
+                }
+            }
+
+            using (var path = UiTheme.RoundedRect(rect, 12))
+            using (var fillBrush = selected
+                ? (Brush)new LinearGradientBrush(new Rectangle(rect.X, rect.Y, rect.Width, rect.Height + 1), Color.FromArgb(245, 250, 255), Color.FromArgb(232, 242, 255), LinearGradientMode.Vertical)
+                : new SolidBrush(Color.White))
+            using (var border = new Pen(selected ? Color.FromArgb(150, UiTheme.Blue) : Color.FromArgb(226, 232, 240), selected ? 1.6F : 1F))
+            {
                 g.FillPath(fillBrush, path);
                 g.DrawPath(border, path);
             }
 
-            if (selected)
+            // 左侧强调条：非选中为浅灰，选中为品牌蓝
+            using (var accent = new SolidBrush(selected ? UiTheme.Blue : Color.FromArgb(219, 227, 237)))
+            using (var accentPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 8, rect.Top + 16, 4, rect.Height - 32), 2))
             {
-                using (var accent = new SolidBrush(UiTheme.Blue))
-                using (var accentGlow = new SolidBrush(Color.FromArgb(70, UiTheme.Blue)))
-                using (var accentPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 7, rect.Top + 12, 5, rect.Height - 24), 2))
-                using (var accentGlowPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 5, rect.Top + 10, 9, rect.Height - 20), 4))
-                {
-                    g.FillPath(accentGlow, accentGlowPath);
-                    g.FillPath(accent, accentPath);
-                }
+                g.FillPath(accent, accentPath);
             }
 
             var name = item == null ? listBox.Items[index].ToString() : item.Name;
@@ -6739,14 +6951,14 @@ namespace WindowLayoutLauncher
                    + "｜" + FormatSavedAt(item.SavedAt)
                    + (string.IsNullOrWhiteSpace(item.Hotkey) ? "" : "｜快捷键 " + item.Hotkey));
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
-            int textLeft = rect.Left + (selected ? 24 : 14);
+            int textLeft = rect.Left + 24;
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
             var iconRect = ComputeStartIconRect(bounds);
             int nameWidth = Math.Max(40, iconRect.Left - 10 - textLeft);
             int textWidth = nameWidth;
-            TextRenderer.DrawText(g, name, listNameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, "开始" + mode, listMetaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, meta, listMetaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, name, listNameFont, new Rectangle(textLeft, rect.Top + 12, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, "开始" + mode, listMetaFont, new Rectangle(textLeft, rect.Top + 39, textWidth, 20), UiTheme.Blue, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, meta, listMetaFont, new Rectangle(textLeft, rect.Top + 61, textWidth, 20), selected ? Color.FromArgb(71, 85, 105) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             if (previewWidth > 0 && item != null)
             {
                 DrawLayoutPreview(g, item, new Rectangle(rect.Right - previewWidth - 12, rect.Top + 13, previewWidth, rect.Height - 26));
@@ -6773,10 +6985,10 @@ namespace WindowLayoutLauncher
         {
             var rect = GetCardRect(bounds);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
-            int contentRight = previewWidth > 0 ? rect.Right - previewWidth - 12 - 10 : rect.Right - 10;
+            int contentRight = previewWidth > 0 ? rect.Right - previewWidth - 12 - 12 : rect.Right - 14;
             const int size = 30;
-            // 统一贴在内容区最右侧，所有卡片的播放按钮纵向对齐成一列
-            return new Rectangle(contentRight - size, rect.Top + 10, size, size);
+            // 统一贴在内容区最右侧并垂直居中，所有卡片的播放按钮纵向对齐成一列
+            return new Rectangle(contentRight - size, rect.Top + (rect.Height - size) / 2, size, size);
         }
 
         private void DrawStartIcon(Graphics g, Rectangle r, bool hover, bool pressed)
@@ -6785,27 +6997,21 @@ namespace WindowLayoutLauncher
             var circle = new Rectangle(r.X, r.Y + (pressed ? 1 : 0), size, size);
             if (hover && !pressed)
             {
-                using (var haloPath = UiTheme.RoundedRect(Rectangle.Inflate(circle, 3, 3), (size + 6) / 2))
-                using (var halo = new SolidBrush(Color.FromArgb(60, UiTheme.Blue)))
+                using (var haloPath = UiTheme.RoundedRect(Rectangle.Inflate(circle, 4, 4), (size + 8) / 2))
+                using (var halo = new SolidBrush(Color.FromArgb(44, UiTheme.Blue)))
                 {
                     g.FillPath(halo, haloPath);
                 }
-                using (var shadowPath = UiTheme.RoundedRect(new Rectangle(circle.X + 1, circle.Y + 3, circle.Width, circle.Height), size / 2))
-                using (var shadow = new SolidBrush(Color.FromArgb(55, 30, 70, 140)))
-                {
-                    g.FillPath(shadow, shadowPath);
-                }
+            }
+            using (var shadowPath = UiTheme.RoundedRect(new Rectangle(circle.X, circle.Y + 2, circle.Width, circle.Height), size / 2))
+            using (var shadow = new SolidBrush(Color.FromArgb(pressed ? 16 : 42, UiTheme.BlueDark)))
+            {
+                g.FillPath(shadow, shadowPath);
             }
             using (var circlePath = UiTheme.RoundedRect(circle, size / 2))
-            using (var circleBrush = new LinearGradientBrush(
-                new Rectangle(circle.X, circle.Y - 1, circle.Width, circle.Height + 2),
-                pressed ? UiTheme.BlueDark : (hover ? Color.FromArgb(72, 148, 255) : UiTheme.Blue),
-                pressed ? Color.FromArgb(19, 78, 200) : (hover ? UiTheme.Blue : Color.FromArgb(36, 108, 235)),
-                LinearGradientMode.Vertical))
-            using (var circlePen = new Pen(Color.FromArgb(110, 255, 255, 255), 1F))
+            using (var circleBrush = new SolidBrush(pressed ? Color.FromArgb(30, 64, 175) : (hover ? UiTheme.BlueDark : UiTheme.Blue)))
             {
                 g.FillPath(circleBrush, circlePath);
-                g.DrawPath(circlePen, circlePath);
             }
             // 白色播放三角：表示“开始 / 切换到这个布局”
             float cx = circle.X + size / 2F + 1F;
@@ -6826,26 +7032,35 @@ namespace WindowLayoutLauncher
 
         private void DrawLayoutPreview(Graphics g, LayoutSummary summary, Rectangle bounds)
         {
-            using (var screenPath = UiTheme.RoundedRect(bounds, 8))
-            using (var screenBrush = new SolidBrush(Color.FromArgb(202, 215, 226)))
-            using (var screenPen = new Pen(Color.FromArgb(150, 166, 183, 198)))
+            // 迷你桌面预览：浅色窗口底 + 三颗圆点 + 彩色窗口块
+            using (var framePath = UiTheme.RoundedRect(bounds, 8))
+            using (var frameBrush = new LinearGradientBrush(new Rectangle(bounds.X, bounds.Y, bounds.Width, bounds.Height + 1), Color.FromArgb(243, 247, 252), Color.FromArgb(232, 239, 248), LinearGradientMode.Vertical))
+            using (var framePen = new Pen(Color.FromArgb(214, 223, 234), 1F))
             {
-                g.FillPath(screenBrush, screenPath);
-                g.DrawPath(screenPen, screenPath);
+                g.FillPath(frameBrush, framePath);
+                g.DrawPath(framePen, framePath);
+            }
+            using (var dotBrush = new SolidBrush(Color.FromArgb(203, 213, 225)))
+            {
+                g.FillEllipse(dotBrush, bounds.X + 9, bounds.Y + 7, 3, 3);
+                g.FillEllipse(dotBrush, bounds.X + 15, bounds.Y + 7, 3, 3);
+                g.FillEllipse(dotBrush, bounds.X + 21, bounds.Y + 7, 3, 3);
             }
             var items = summary.Items ?? new List<LayoutItem>();
             if (items.Count == 0) return;
+            var content = new Rectangle(bounds.X + 6, bounds.Y + 15, bounds.Width - 12, bounds.Height - 21);
+            if (content.Width < 8 || content.Height < 8) return;
             int minX = items.Min(x => x.X);
             int minY = items.Min(x => x.Y);
             int maxX = items.Max(x => x.X + Math.Max(1, x.W));
             int maxY = items.Max(x => x.Y + Math.Max(1, x.H));
-            double scaleX = (bounds.Width - 12) / (double)Math.Max(1, maxX - minX);
-            double scaleY = (bounds.Height - 12) / (double)Math.Max(1, maxY - minY);
+            double scaleX = (content.Width - 2) / (double)Math.Max(1, maxX - minX);
+            double scaleY = (content.Height - 2) / (double)Math.Max(1, maxY - minY);
             double scale = Math.Min(scaleX, scaleY);
             int usedW = (int)Math.Round((maxX - minX) * scale);
             int usedH = (int)Math.Round((maxY - minY) * scale);
-            int offsetX = bounds.X + (bounds.Width - usedW) / 2;
-            int offsetY = bounds.Y + (bounds.Height - usedH) / 2;
+            int offsetX = content.X + (content.Width - usedW) / 2;
+            int offsetY = content.Y + (content.Height - usedH) / 2;
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
@@ -6854,17 +7069,19 @@ namespace WindowLayoutLauncher
                     offsetY + (int)Math.Round((item.Y - minY) * scale),
                     Math.Max(4, (int)Math.Round(item.W * scale)),
                     Math.Max(4, (int)Math.Round(item.H * scale)));
-                r.Intersect(new Rectangle(bounds.X + 4, bounds.Y + 4, bounds.Width - 8, bounds.Height - 8));
+                r.Intersect(content);
+                if (r.Width <= 0 || r.Height <= 0) continue;
                 var fill = string.Equals(item.Kind, "explorer", StringComparison.OrdinalIgnoreCase)
-                    ? Color.FromArgb(119, 180, 255)
+                    ? Color.FromArgb(147, 197, 253)
                     : string.Equals(item.Kind, "browser", StringComparison.OrdinalIgnoreCase)
-                        ? Color.FromArgb(72, 205, 190)
-                        : Color.FromArgb(151, 164, 184);
+                        ? Color.FromArgb(94, 220, 205)
+                        : Color.FromArgb(203, 213, 225);
+                using (var itemPath = UiTheme.RoundedRect(r, 2))
                 using (var brush = new SolidBrush(fill))
-                using (var pen = new Pen(Color.FromArgb(180, 255, 255, 255)))
+                using (var pen = new Pen(Color.FromArgb(210, 255, 255, 255), 1F))
                 {
-                    g.FillRectangle(brush, r);
-                    g.DrawRectangle(pen, r);
+                    g.FillPath(brush, itemPath);
+                    g.DrawPath(pen, itemPath);
                 }
             }
         }
@@ -7363,26 +7580,26 @@ namespace WindowLayoutLauncher
             ClientSize = new Size(420, 108);
             ShowInTaskbar = false;
             TopMost = true;
-            BackColor = UiTheme.PanelLight;
-            Opacity = 0.97;
+            BackColor = Color.White;
+            Opacity = 0.98;
             Font = new Font("Microsoft YaHei UI", 9F);
 
             var accent = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 5,
-                BackColor = UiTheme.Amber
+                Width = 4,
+                BackColor = UiTheme.Blue
             };
             Controls.Add(accent);
 
             var titleLabel = new Label
             {
                 Text = title,
-                Left = 26,
-                Top = 18,
-                Width = 365,
-                Height = 25,
-                Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold),
+                Left = 24,
+                Top = 17,
+                Width = 370,
+                Height = 26,
+                Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold),
                 ForeColor = UiTheme.Ink,
                 BackColor = Color.Transparent
             };
@@ -7391,9 +7608,9 @@ namespace WindowLayoutLauncher
             var messageLabel = new Label
             {
                 Text = message,
-                Left = 26,
-                Top = 48,
-                Width = 365,
+                Left = 24,
+                Top = 47,
+                Width = 370,
                 Height = 45,
                 Font = new Font("Microsoft YaHei UI", 9F),
                 ForeColor = UiTheme.Muted,
@@ -7418,9 +7635,11 @@ namespace WindowLayoutLauncher
         {
             get
             {
+                const int CsDropShadow = 0x00020000;
                 const int WsExToolWindow = 0x00000080;
                 const int WsExNoActivate = 0x08000000;
                 var parameters = base.CreateParams;
+                parameters.ClassStyle |= CsDropShadow;
                 parameters.ExStyle |= WsExToolWindow | WsExNoActivate;
                 return parameters;
             }
@@ -7845,11 +8064,13 @@ namespace WindowLayoutLauncher
             modeBox = new ComboBox();
             modeBox.Dock = DockStyle.Top;
             modeBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            modeBox.Font = new Font("Microsoft YaHei UI", 10F);
+            UiStyle.StyleComboBox(modeBox);
             modeBox.Items.AddRange(new object[] { "素材处理", "GPT 双开", "剪辑", "写小红书", "运营", "客服工作", "做团建方案", "其他工作" });
             modeBox.SelectedIndex = 0;
             root.Controls.Add(modeBox, 0, 3);
 
-            var tip = new Label { Text = "这一步不会替你打开固定软件，只负责确定这套布局以后显示成“开始什么工作”。", Dock = DockStyle.Fill, ForeColor = UiTheme.Muted, TextAlign = ContentAlignment.TopLeft };
+            var tip = new Label { Text = "这一步不会自动打开软件，只决定布局以后显示成“开始什么工作”。", Dock = DockStyle.Fill, ForeColor = UiTheme.Muted, TextAlign = ContentAlignment.TopLeft };
             root.Controls.Add(tip, 0, 4);
 
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
@@ -7899,13 +8120,8 @@ namespace WindowLayoutLauncher
             Controls.Add(label);
 
             textBox = new TextBox();
-            textBox.Left = 24;
-            textBox.Top = 54;
-            textBox.Width = 354;
-            textBox.Height = 26;
-            textBox.BorderStyle = BorderStyle.FixedSingle;
             textBox.Text = defaultValue;
-            Controls.Add(textBox);
+            UiStyle.AddTextBox(this, textBox, 24, 52, 354, 34);
 
             var ok = new GlassButton();
             ok.Text = "确定";
@@ -7970,14 +8186,16 @@ namespace WindowLayoutLauncher
             hint.BackColor = Color.Transparent;
             Controls.Add(hint);
 
+            var scrollFrame = UiStyle.AddCard(this, 20, 70, ClientSize.Width - 40, ClientSize.Height - 148);
+            scrollFrame.Padding = new Padding(2);
             var scroll = new Panel();
-            scroll.SetBounds(20, 70, ClientSize.Width - 40, ClientSize.Height - 148);
+            scroll.Dock = DockStyle.Fill;
             scroll.AutoScroll = true;
-            scroll.BackColor = UiTheme.PanelLight;
-            Controls.Add(scroll);
+            scroll.BackColor = Color.White;
+            scrollFrame.Controls.Add(scroll);
 
             int top = 12;
-            int boxWidth = scroll.Width - 46;
+            int boxWidth = ClientSize.Width - 40 - 4 - 46;
             foreach (var item in items)
             {
                 var title = new Label();
@@ -7989,12 +8207,8 @@ namespace WindowLayoutLauncher
                 scroll.Controls.Add(title);
 
                 var box = new TextBox();
-                box.Multiline = true;
-                box.ScrollBars = ScrollBars.Vertical;
-                box.BorderStyle = BorderStyle.FixedSingle;
-                box.SetBounds(14, top + 26, boxWidth, 84);
                 box.Text = string.Join("\r\n", item.UrlList.ToArray());
-                scroll.Controls.Add(box);
+                UiStyle.AddMultilineBox(scroll, box, 14, top + 26, boxWidth, 84);
                 boxes.Add(box);
 
                 top += 126;
@@ -8115,11 +8329,6 @@ namespace WindowLayoutLauncher
             Controls.Add(windowTitle);
 
             ruleList.DisplayMember = "Display";
-            ruleList.SetBounds(24, 122, 350, 196);
-            ruleList.IntegralHeight = false;
-            ruleList.BackColor = UiTheme.PanelLight;
-            ruleList.ForeColor = UiTheme.Ink;
-            ruleList.BorderStyle = BorderStyle.FixedSingle;
             ruleList.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Delete)
@@ -8128,17 +8337,12 @@ namespace WindowLayoutLauncher
                     e.Handled = true;
                 }
             };
-            Controls.Add(ruleList);
+            UiStyle.AddListBox(this, ruleList, 24, 122, 350, 196);
 
             windowList.DisplayMember = "Display";
-            windowList.SetBounds(406, 122, 350, 196);
-            windowList.IntegralHeight = false;
-            windowList.BackColor = UiTheme.PanelLight;
-            windowList.ForeColor = UiTheme.Ink;
-            windowList.BorderStyle = BorderStyle.FixedSingle;
             windowList.SelectedIndexChanged += WindowListSelected;
             windowList.DoubleClick += (s, e) => AddRule();
-            Controls.Add(windowList);
+            UiStyle.AddListBox(this, windowList, 406, 122, 350, 196);
 
             var removeButton = MakeButton("删除所选规则", 24, 328, 130, false);
             removeButton.Click += (s, e) => RemoveSelectedRule();
@@ -8201,9 +8405,7 @@ namespace WindowLayoutLauncher
             label.TextAlign = ContentAlignment.MiddleLeft;
             Controls.Add(label);
 
-            box.BorderStyle = BorderStyle.FixedSingle;
-            box.SetBounds(108, boxTop, 196, 26);
-            Controls.Add(box);
+            UiStyle.AddTextBox(this, box, 108, boxTop - 3, 196, 32);
 
             var hint = new Label();
             hint.Text = hintText;
@@ -8387,18 +8589,13 @@ namespace WindowLayoutLauncher
             Controls.Add(guide);
 
             layoutList.DisplayMember = "Display";
-            layoutList.SetBounds(24, 104, 592, 184);
-            layoutList.IntegralHeight = false;
-            layoutList.BackColor = UiTheme.PanelLight;
-            layoutList.ForeColor = UiTheme.Ink;
-            layoutList.BorderStyle = BorderStyle.FixedSingle;
             layoutList.SelectedIndexChanged += (s, e) =>
             {
                 if (loadingSelection) return;
                 UpdateSelected();
                 SetStatus("点下方输入框后直接按下组合键；按 Esc 可取消本次录制。", false);
             };
-            Controls.Add(layoutList);
+            UiStyle.AddListBox(this, layoutList, 24, 104, 592, 184);
 
             selectedLabel.Text = "所选布局：未选择";
             selectedLabel.ForeColor = UiTheme.Ink;
@@ -8410,13 +8607,9 @@ namespace WindowLayoutLauncher
             hotkeyBox.ShortcutsEnabled = false;
             hotkeyBox.TextAlign = HorizontalAlignment.Center;
             hotkeyBox.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
-            hotkeyBox.ForeColor = UiTheme.Ink;
-            hotkeyBox.BackColor = Color.White;
-            hotkeyBox.BorderStyle = BorderStyle.FixedSingle;
-            hotkeyBox.SetBounds(24, 322, 260, 28);
             hotkeyBox.KeyDown += HotkeyBoxKeyDown;
             hotkeyBox.Enter += (s, e) => SetStatus("正在等待按键：直接按下组合键（例如 Ctrl+Alt+1 或 F9）；按 Esc 取消录制。", false);
-            Controls.Add(hotkeyBox);
+            UiStyle.AddTextBox(this, hotkeyBox, 24, 318, 260, 36);
 
             var hint = new Label();
             hint.Text = "点选输入框后按下组合键开始录制；\r\n仅按 Shift 或单个字母不允许，以免影响正常打字。";
@@ -8627,6 +8820,547 @@ namespace WindowLayoutLauncher
             }
             DialogResult = DialogResult.OK;
             Close();
+        }
+    }
+
+    public enum PopupMenuEntryKind
+    {
+        Normal,
+        Primary,
+        Danger,
+        Separator
+    }
+
+    /// <summary>自绘弹层菜单中的一项：文本、右侧提示（如快捷键）、图标与点击动作。</summary>
+    public class PopupMenuEntry
+    {
+        public string Text;
+        public string Hint;
+        public string Icon;
+        public PopupMenuEntryKind Kind;
+        public bool Enabled;
+        public Action Action;
+
+        public PopupMenuEntry()
+        {
+            Enabled = true;
+            Kind = PopupMenuEntryKind.Normal;
+        }
+
+        public PopupMenuEntry WithHint(string hint)
+        {
+            Hint = hint ?? "";
+            return this;
+        }
+
+        public static PopupMenuEntry Item(string text, string icon, Action action)
+        {
+            return new PopupMenuEntry { Text = text, Icon = icon, Action = action, Kind = PopupMenuEntryKind.Normal };
+        }
+
+        public static PopupMenuEntry Primary(string text, string icon, Action action)
+        {
+            return new PopupMenuEntry { Text = text, Icon = icon, Action = action, Kind = PopupMenuEntryKind.Primary };
+        }
+
+        public static PopupMenuEntry Danger(string text, string icon, Action action)
+        {
+            return new PopupMenuEntry { Text = text, Icon = icon, Action = action, Kind = PopupMenuEntryKind.Danger };
+        }
+
+        public static PopupMenuEntry Separator()
+        {
+            return new PopupMenuEntry { Kind = PopupMenuEntryKind.Separator };
+        }
+    }
+
+    /// <summary>弹层菜单的线性小图标：在 16x16 网格上手绘，不依赖字体或图片资源。</summary>
+    public static class PopupMenuIcons
+    {
+        public static void Draw(Graphics g, Rectangle box, string kind, Color color)
+        {
+            if (string.IsNullOrEmpty(kind)) return;
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TranslateTransform(box.X, box.Y);
+            g.ScaleTransform(box.Width / 16F, box.Height / 16F);
+            using (var pen = new Pen(color, 1.45F))
+            using (var brush = new SolidBrush(color))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                switch (kind)
+                {
+                    case "play":
+                        g.FillPolygon(brush, new[] { new PointF(5F, 3.4F), new PointF(12.6F, 8F), new PointF(5F, 12.6F) });
+                        break;
+                    case "refresh":
+                        g.DrawArc(pen, 3F, 3F, 10F, 10F, 40F, 275F);
+                        g.FillPolygon(brush, new[] { new PointF(9.8F, 5.8F), new PointF(12.9F, 2.7F), new PointF(13.7F, 6.6F) });
+                        break;
+                    case "import":
+                        g.DrawLines(pen, new[] { new PointF(3.5F, 10F), new PointF(3.5F, 13F), new PointF(12.5F, 13F), new PointF(12.5F, 10F) });
+                        g.DrawLine(pen, 8F, 2.8F, 8F, 9.4F);
+                        g.DrawLines(pen, new[] { new PointF(5.6F, 7F), new PointF(8F, 9.4F), new PointF(10.4F, 7F) });
+                        break;
+                    case "export":
+                        g.DrawLines(pen, new[] { new PointF(3.5F, 9.2F), new PointF(3.5F, 13F), new PointF(12.5F, 13F), new PointF(12.5F, 9.2F) });
+                        g.DrawLine(pen, 8F, 10F, 8F, 3.4F);
+                        g.DrawLines(pen, new[] { new PointF(5.6F, 5.8F), new PointF(8F, 3.4F), new PointF(10.4F, 5.8F) });
+                        break;
+                    case "edit":
+                        using (var thick = new Pen(color, 2.2F))
+                        {
+                            thick.StartCap = LineCap.Round;
+                            thick.EndCap = LineCap.Round;
+                            g.DrawLine(thick, 5.7F, 10.3F, 11.3F, 4.7F);
+                        }
+                        g.FillPolygon(brush, new[] { new PointF(6.48F, 11.08F), new PointF(4.92F, 9.52F), new PointF(3.3F, 12.7F) });
+                        break;
+                    case "globe":
+                        g.DrawEllipse(pen, 3F, 3F, 10F, 10F);
+                        g.DrawEllipse(pen, 5.6F, 3F, 4.8F, 10F);
+                        g.DrawLine(pen, 3F, 8F, 13F, 8F);
+                        break;
+                    case "keyboard":
+                        g.DrawRectangle(pen, 2.2F, 4.4F, 11.6F, 7.2F);
+                        g.FillEllipse(brush, 4F, 6.1F, 1.6F, 1.6F);
+                        g.FillEllipse(brush, 7.2F, 6.1F, 1.6F, 1.6F);
+                        g.FillEllipse(brush, 10.4F, 6.1F, 1.6F, 1.6F);
+                        g.DrawLine(pen, 5.2F, 9.4F, 10.8F, 9.4F);
+                        break;
+                    case "trash":
+                        g.DrawLine(pen, 3.2F, 4.7F, 12.8F, 4.7F);
+                        g.DrawLines(pen, new[] { new PointF(6.2F, 4.7F), new PointF(6.2F, 3.5F), new PointF(9.8F, 3.5F), new PointF(9.8F, 4.7F) });
+                        g.DrawLines(pen, new[] { new PointF(4.4F, 4.7F), new PointF(5.0F, 13F), new PointF(11.0F, 13F), new PointF(11.6F, 4.7F) });
+                        g.DrawLine(pen, 6.8F, 6.9F, 6.8F, 10.9F);
+                        g.DrawLine(pen, 9.2F, 6.9F, 9.2F, 10.9F);
+                        break;
+                    case "folder":
+                        g.DrawPolygon(pen, new[]
+                        {
+                            new PointF(2.3F, 4.7F), new PointF(6.2F, 4.7F), new PointF(7.5F, 6.2F),
+                            new PointF(13.7F, 6.2F), new PointF(13.7F, 12.3F), new PointF(2.3F, 12.3F)
+                        });
+                        break;
+                    case "panel":
+                        g.DrawRectangle(pen, 2.4F, 3.4F, 11.2F, 9.2F);
+                        g.FillEllipse(brush, 4.1F, 5.9F, 1.3F, 1.3F);
+                        g.DrawLine(pen, 6.6F, 6.55F, 11F, 6.55F);
+                        g.FillEllipse(brush, 4.1F, 7.55F, 1.3F, 1.3F);
+                        g.DrawLine(pen, 6.6F, 8.2F, 11F, 8.2F);
+                        g.FillEllipse(brush, 4.1F, 9.2F, 1.3F, 1.3F);
+                        g.DrawLine(pen, 6.6F, 9.85F, 9.6F, 9.85F);
+                        break;
+                    case "ban":
+                        g.DrawEllipse(pen, 3F, 3F, 10F, 10F);
+                        g.DrawLine(pen, 4.6F, 11.4F, 11.4F, 4.6F);
+                        break;
+                    case "info":
+                        g.DrawEllipse(pen, 3F, 3F, 10F, 10F);
+                        g.FillEllipse(brush, 7.15F, 5.1F, 1.7F, 1.7F);
+                        g.DrawLine(pen, 8F, 7.8F, 8F, 11.1F);
+                        break;
+                }
+            }
+            g.Restore(state);
+        }
+    }
+
+    /// <summary>自绘弹层菜单：白底圆角、线性图标、右侧灰色提示、主操作蓝色加粗、删除项红色；支持鼠标与键盘操作。</summary>
+    public class PopupMenuForm : Form
+    {
+        private const int MarginX = 6;
+        private const int TopPad = 6;
+        private const int BottomPad = 6;
+        private const int RowHeight = 34;
+        private const int SeparatorHeight = 9;
+        private const int IconSize = 16;
+        private const int TextLeft = 36;
+        private const int HintGap = 22;
+        private const int RightPad = 12;
+        private const int MinWidth = 228;
+        private const int MaxWidth = 420;
+
+        private static readonly Color PaperColor = Color.White;
+        private static readonly Color BorderColor = Color.FromArgb(219, 225, 232);
+        private static readonly Color InkColor = Color.FromArgb(28, 41, 56);
+        private static readonly Color HintColor = Color.FromArgb(128, 140, 153);
+        private static readonly Color IconColor = Color.FromArgb(92, 106, 122);
+        private static readonly Color DisabledColor = Color.FromArgb(170, 179, 189);
+        private static readonly Color PrimaryColor = Color.FromArgb(28, 102, 224);
+        private static readonly Color DangerColor = Color.FromArgb(209, 52, 52);
+        private static readonly Color HoverColor = Color.FromArgb(243, 245, 248);
+        private static readonly Color PrimaryHoverColor = Color.FromArgb(234, 242, 255);
+        private static readonly Color DangerHoverColor = Color.FromArgb(253, 236, 236);
+        private static readonly Color SeparatorColor = Color.FromArgb(233, 237, 241);
+
+        private readonly List<PopupMenuEntry> entries;
+        private readonly Font itemFont;
+        private readonly Font primaryFont;
+        private readonly Font hintFont;
+        private int hoverIndex = -1;
+        private bool closing;
+        private PopupMenuEntry chosen;
+
+        private PopupMenuForm(List<PopupMenuEntry> entries)
+        {
+            this.entries = entries ?? new List<PopupMenuEntry>();
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            DoubleBuffered = true;
+            Font = new Font("Microsoft YaHei UI", 9.5F);
+            BackColor = PaperColor;
+            ForeColor = InkColor;
+            Text = "菜单";
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+
+            itemFont = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular);
+            primaryFont = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
+            hintFont = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular);
+
+            int width = MinWidth;
+            int height = TopPad + BottomPad;
+            foreach (var entry in this.entries)
+            {
+                if (entry == null) continue;
+                if (entry.Kind == PopupMenuEntryKind.Separator)
+                {
+                    height += SeparatorHeight;
+                    continue;
+                }
+                height += RowHeight;
+                var font = entry.Kind == PopupMenuEntryKind.Primary ? primaryFont : itemFont;
+                int textWidth = TextRenderer.MeasureText(entry.Text ?? "", font, new Size(2000, RowHeight),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                int hintWidth = 0;
+                if (!string.IsNullOrEmpty(entry.Hint))
+                {
+                    hintWidth = HintGap + TextRenderer.MeasureText(entry.Hint, hintFont, new Size(2000, RowHeight),
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                }
+                int needed = MarginX * 2 + TextLeft + textWidth + hintWidth + RightPad + 8;
+                if (needed > width) width = needed;
+            }
+            if (width > MaxWidth) width = MaxWidth;
+            ClientSize = new Size(width, height);
+
+            using (var path = UiTheme.RoundedRect(new Rectangle(0, 0, Width, Height), 8))
+            {
+                Region = new Region(path);
+            }
+
+            MouseMove += (s, e) => UpdateHover(e.Location);
+            MouseLeave += (s, e) =>
+            {
+                if (hoverIndex != -1)
+                {
+                    hoverIndex = -1;
+                    Invalidate();
+                }
+                Cursor = Cursors.Default;
+            };
+            MouseDown += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right) Close();
+            };
+            MouseUp += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                int index = IndexAt(e.Location);
+                if (index >= 0)
+                {
+                    var entry = entries[index];
+                    if (entry.Kind != PopupMenuEntryKind.Separator && entry.Enabled)
+                    {
+                        Accept(entry);
+                    }
+                }
+            };
+        }
+
+        /// <summary>弹出菜单并等待选择；关闭后执行选中项的动作。alignRight 为 true 时菜单右边缘对齐锚点。</summary>
+        public static void ShowMenu(IWin32Window owner, List<PopupMenuEntry> entries, Point screenAnchor, bool alignRight)
+        {
+            if (entries == null || entries.Count == 0) return;
+            using (var menu = new PopupMenuForm(entries))
+            {
+                menu.PositionAt(screenAnchor, alignRight);
+                menu.ShowDialog(owner);
+                var picked = menu.chosen;
+                if (picked != null && picked.Action != null)
+                {
+                    picked.Action();
+                }
+            }
+        }
+
+        private void PositionAt(Point anchor, bool alignRight)
+        {
+            var area = Screen.FromPoint(anchor).WorkingArea;
+            int x;
+            int y;
+            if (alignRight)
+            {
+                x = anchor.X - Width;
+                y = anchor.Y;
+                if (x < area.Left + 4) x = Math.Min(anchor.X, area.Right - Width - 4);
+            }
+            else
+            {
+                x = anchor.X + 2;
+                y = anchor.Y + 2;
+                if (x + Width > area.Right - 4) x = anchor.X - Width - 2;
+                if (y + Height > area.Bottom - 4) y = anchor.Y - Height - 2;
+            }
+            if (x + Width > area.Right - 4) x = area.Right - Width - 4;
+            if (y + Height > area.Bottom - 4) y = area.Bottom - Height - 4;
+            if (x < area.Left + 4) x = area.Left + 4;
+            if (y < area.Top + 4) y = area.Top + 4;
+            Location = new Point(x, y);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                const int CsDropShadow = 0x00020000;
+                const int WsExToolWindow = 0x00000080;
+                var cp = base.CreateParams;
+                cp.ClassStyle |= CsDropShadow;
+                cp.ExStyle |= WsExToolWindow;
+                return cp;
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            try { Native.ForceForeground(Handle); } catch { }
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!closing && !IsDisposed)
+            {
+                closing = true;
+                Close();
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            closing = true;
+            base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (itemFont != null) itemFont.Dispose();
+                if (primaryFont != null) primaryFont.Dispose();
+                if (hintFont != null) hintFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            var key = keyData & Keys.KeyCode;
+            var modifiers = keyData & Keys.Modifiers;
+            if (key == Keys.Escape)
+            {
+                Close();
+                return true;
+            }
+            if (modifiers == Keys.None)
+            {
+                if (key == Keys.Up) { MoveSelection(-1); return true; }
+                if (key == Keys.Down) { MoveSelection(1); return true; }
+                if (key == Keys.Home) { MoveSelection(-(entries.Count + 1)); return true; }
+                if (key == Keys.End) { MoveSelection(entries.Count + 1); return true; }
+                if (key == Keys.Enter || key == Keys.Space)
+                {
+                    if (hoverIndex >= 0 && hoverIndex < entries.Count)
+                    {
+                        Accept(entries[hoverIndex]);
+                    }
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void MoveSelection(int delta)
+        {
+            if (delta == 0 || entries.Count == 0) return;
+            int step = delta > 0 ? 1 : -1;
+            int index = hoverIndex;
+            if (index < 0) index = step > 0 ? -1 : entries.Count;
+            while (true)
+            {
+                index += step;
+                if (index < 0 || index >= entries.Count) return;
+                var entry = entries[index];
+                if (entry != null && entry.Kind != PopupMenuEntryKind.Separator && entry.Enabled)
+                {
+                    if (index != hoverIndex)
+                    {
+                        hoverIndex = index;
+                        Invalidate();
+                    }
+                    return;
+                }
+            }
+        }
+
+        private void Accept(PopupMenuEntry entry)
+        {
+            if (entry == null || entry.Kind == PopupMenuEntryKind.Separator || !entry.Enabled) return;
+            chosen = entry;
+            closing = true;
+            Close();
+        }
+
+        private void UpdateHover(Point location)
+        {
+            int index = IndexAt(location);
+            bool overItem = index >= 0 && entries[index] != null &&
+                            entries[index].Kind != PopupMenuEntryKind.Separator && entries[index].Enabled;
+            int next = overItem ? index : -1;
+            if (next != hoverIndex)
+            {
+                hoverIndex = next;
+                Invalidate();
+            }
+            var want = overItem ? Cursors.Hand : Cursors.Default;
+            if (Cursor != want) Cursor = want;
+        }
+
+        private int IndexAt(Point location)
+        {
+            if (location.Y < TopPad) return -1;
+            int y = TopPad;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                int h = entry == null || entry.Kind == PopupMenuEntryKind.Separator ? SeparatorHeight : RowHeight;
+                if (location.Y >= y && location.Y < y + h) return i;
+                y += h;
+            }
+            return -1;
+        }
+
+        private Rectangle GetRowRect(int index)
+        {
+            int y = TopPad;
+            for (int i = 0; i < index; i++)
+            {
+                var entry = entries[i];
+                y += entry == null || entry.Kind == PopupMenuEntryKind.Separator ? SeparatorHeight : RowHeight;
+            }
+            var current = entries[index];
+            int h = current == null || current.Kind == PopupMenuEntryKind.Separator ? SeparatorHeight : RowHeight;
+            return new Rectangle(0, y, Width, h);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(PaperColor);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                DrawEntry(g, i);
+            }
+            using (var pen = new Pen(BorderColor, 1F))
+            using (var path = UiTheme.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), 8))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawPath(pen, path);
+            }
+        }
+
+        private void DrawEntry(Graphics g, int index)
+        {
+            var entry = entries[index];
+            if (entry == null) return;
+            var rect = GetRowRect(index);
+            if (entry.Kind == PopupMenuEntryKind.Separator)
+            {
+                using (var pen = new Pen(SeparatorColor, 1F))
+                {
+                    int y = rect.Y + rect.Height / 2;
+                    g.DrawLine(pen, MarginX + 6, y, Width - MarginX - 6, y);
+                }
+                return;
+            }
+
+            var row = new Rectangle(MarginX, rect.Y + 1, Width - MarginX * 2, RowHeight - 2);
+            if (index == hoverIndex && entry.Enabled)
+            {
+                Color fill = entry.Kind == PopupMenuEntryKind.Primary ? PrimaryHoverColor
+                    : entry.Kind == PopupMenuEntryKind.Danger ? DangerHoverColor : HoverColor;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var brush = new SolidBrush(fill))
+                using (var path = UiTheme.RoundedRect(row, 6))
+                {
+                    g.FillPath(brush, path);
+                }
+            }
+
+            Color textColor;
+            Color iconColor;
+            if (!entry.Enabled)
+            {
+                textColor = DisabledColor;
+                iconColor = DisabledColor;
+            }
+            else if (entry.Kind == PopupMenuEntryKind.Primary)
+            {
+                textColor = PrimaryColor;
+                iconColor = PrimaryColor;
+            }
+            else if (entry.Kind == PopupMenuEntryKind.Danger)
+            {
+                textColor = DangerColor;
+                iconColor = DangerColor;
+            }
+            else
+            {
+                textColor = InkColor;
+                iconColor = IconColor;
+            }
+
+            var iconBox = new Rectangle(row.X + 10, row.Y + (row.Height - IconSize) / 2, IconSize, IconSize);
+            PopupMenuIcons.Draw(g, iconBox, entry.Icon, iconColor);
+
+            int hintWidth = 0;
+            if (!string.IsNullOrEmpty(entry.Hint))
+            {
+                hintWidth = TextRenderer.MeasureText(g, entry.Hint, hintFont, new Size(1000, RowHeight),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                var hintRect = new Rectangle(row.Right - RightPad - hintWidth, row.Y, hintWidth, row.Height);
+                TextRenderer.DrawText(g, entry.Hint, hintFont, hintRect, entry.Enabled ? HintColor : DisabledColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+
+            var font = entry.Kind == PopupMenuEntryKind.Primary ? primaryFont : itemFont;
+            int textX = row.X + TextLeft;
+            int textWidth = row.Right - RightPad - textX - (hintWidth > 0 ? hintWidth + HintGap : 0);
+            var textRect = new Rectangle(textX, row.Y, Math.Max(20, textWidth), row.Height);
+            TextRenderer.DrawText(g, entry.Text ?? "", font, textRect, textColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -9027,10 +9761,6 @@ namespace WindowLayoutLauncher
             hotkeyBox.ShortcutsEnabled = false;
             hotkeyBox.TextAlign = HorizontalAlignment.Center;
             hotkeyBox.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
-            hotkeyBox.ForeColor = UiTheme.Ink;
-            hotkeyBox.BackColor = Color.White;
-            hotkeyBox.BorderStyle = BorderStyle.FixedSingle;
-            hotkeyBox.SetBounds(24, 130, 280, 30);
             hotkeyBox.TabStop = true;
             hotkeyBox.Enter += (s, e) => StartRecording();
             hotkeyBox.Leave += (s, e) => StopRecording();
@@ -9039,9 +9769,9 @@ namespace WindowLayoutLauncher
                 if (!hotkeyBox.Focused) hotkeyBox.Focus();
                 StartRecording();
             };
-            Controls.Add(hotkeyBox);
+            UiStyle.AddTextBox(this, hotkeyBox, 24, 126, 280, 36);
 
-            var clearButton = MakeButton("清除", 312, 128, 76, false);
+            var clearButton = MakeButton("清除", 312, 127, 76, 34, false);
             clearButton.TabStop = false;
             clearButton.Click += (s, e) =>
             {
@@ -9052,10 +9782,10 @@ namespace WindowLayoutLauncher
             };
 
             var hotkeyHint = new Label();
-            hotkeyHint.Text = "点击输入框后直接按下组合键，例如 Win+1、Win+2、Ctrl+Alt+Space；\r\n按 Esc 取消本次录制。仅 Shift 或单个字母不允许。";
+            hotkeyHint.Text = "点击输入框直接按组合键；\r\n按 Esc 取消本次录制。";
             hotkeyHint.ForeColor = UiTheme.Muted;
             hotkeyHint.BackColor = Color.Transparent;
-            hotkeyHint.SetBounds(400, 124, 216, 44);
+            hotkeyHint.SetBounds(400, 120, 216, 48);
             Controls.Add(hotkeyHint);
 
             statusLabel.Text = "";
@@ -9075,9 +9805,6 @@ namespace WindowLayoutLauncher
 
             mouseCombo.DropDownStyle = ComboBoxStyle.DropDownList;
             mouseCombo.Font = new Font("Microsoft YaHei UI", 9.5F);
-            mouseCombo.ForeColor = UiTheme.Ink;
-            mouseCombo.BackColor = Color.White;
-            mouseCombo.SetBounds(24, 234, 320, 28);
             mouseCombo.DropDownWidth = 380;
             mouseCombo.Items.AddRange(QuickPanelTrigger.MouseLabels);
             mouseCombo.SelectedIndexChanged += (s, e) =>
@@ -9085,7 +9812,7 @@ namespace WindowLayoutLauncher
                 UpdateCurrentPreview();
                 if (!loading && !recording) SetStatus("鼠标触发已改为：" + QuickPanelTrigger.DescribeMouse(SelectedMouseValue()) + "。", false);
             };
-            Controls.Add(mouseCombo);
+            UiStyle.AddComboBox(this, mouseCombo, 24, 232, 320, 34);
 
             var mouseHint = new Label();
             mouseHint.Text = "Ctrl + 中键 / Ctrl + 右键：按下立即弹出。\r\n长按中键 / 长按右键：按住约 0.4 秒才弹出，\r\n短按保持系统原样。";
@@ -9101,18 +9828,14 @@ namespace WindowLayoutLauncher
             currentLabel.SetBounds(24, 300, 592, 24);
             Controls.Add(currentLabel);
 
-            var infoPanel = new Panel();
-            infoPanel.BackColor = Color.FromArgb(235, 242, 249);
-            infoPanel.BorderStyle = BorderStyle.FixedSingle;
-            infoPanel.SetBounds(24, 336, 592, 108);
-            Controls.Add(infoPanel);
+            var infoPanel = UiStyle.AddCard(this, 24, 336, 592, 108);
 
             var infoTitle = new Label();
             infoTitle.Text = "怎么用";
             infoTitle.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
             infoTitle.ForeColor = UiTheme.Ink;
-            infoTitle.BackColor = Color.Transparent;
-            infoTitle.SetBounds(12, 8, 200, 20);
+            infoTitle.BackColor = Color.White;
+            infoTitle.SetBounds(14, 10, 200, 20);
             infoPanel.Controls.Add(infoTitle);
 
             AddInfoLine(infoPanel, "• 触发后在鼠标附近弹出小窗口，每行一个已保存布局，点击或按 Enter 立即切换，按 Esc 关闭。", 30);
@@ -9140,16 +9863,21 @@ namespace WindowLayoutLauncher
             var label = new Label();
             label.Text = text;
             label.ForeColor = UiTheme.Muted;
-            label.BackColor = Color.Transparent;
-            label.SetBounds(12, top, 564, 20);
+            label.BackColor = Color.White;
+            label.SetBounds(14, top + 2, 562, 20);
             panel.Controls.Add(label);
         }
 
         private GlassButton MakeButton(string text, int x, int y, int width, bool primary)
         {
+            return MakeButton(text, x, y, width, 34, primary);
+        }
+
+        private GlassButton MakeButton(string text, int x, int y, int width, int height, bool primary)
+        {
             var button = new GlassButton();
             button.Text = text;
-            button.SetBounds(x, y, width, 34);
+            button.SetBounds(x, y, width, height);
             button.Primary = primary;
             button.SurfaceColor = UiTheme.WindowTop;
             button.BackColor = UiTheme.WindowTop;
