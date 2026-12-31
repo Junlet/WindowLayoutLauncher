@@ -23,3 +23,5 @@ release/exports/*.json
 release/*.exe
 release/*.zip
 
+output/
+release/
