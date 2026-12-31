@@ -4510,10 +4510,14 @@ namespace WindowLayoutLauncher
         private ListBox listBox;
         private Label statusLabel;
         private GlassPanel card;
-        private GlassButton openButton;
+        private GlassButton moreButton;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
+        private ContextMenuStrip cardMenu;
+        private ContextMenuStrip moreMenu;
         private ToolTip listTip;
+        private Font listNameFont;
+        private Font listMetaFont;
         private int hoverIconIndex = -1;
         private int pressedIconIndex = -1;
         private DateTime suppressIconDoubleClickUntil = DateTime.MinValue;
@@ -4559,6 +4563,19 @@ namespace WindowLayoutLauncher
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
             Controls.Add(root);
 
+            var titleBar = new TableLayoutPanel();
+            titleBar.Dock = DockStyle.Fill;
+            titleBar.BackColor = Color.Transparent;
+            titleBar.Margin = new Padding(0);
+            titleBar.ColumnCount = 4;
+            titleBar.RowCount = 1;
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 136F));
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104F));
+            titleBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90F));
+            titleBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.Controls.Add(titleBar, 0, 0);
+
             titleLabel = new Label();
             titleLabel.Text = "窗口管理器";
             titleLabel.Dock = DockStyle.Fill;
@@ -4566,7 +4583,23 @@ namespace WindowLayoutLauncher
             titleLabel.ForeColor = UiTheme.Ink;
             titleLabel.BackColor = Color.Transparent;
             titleLabel.TextAlign = ContentAlignment.MiddleLeft;
-            root.Controls.Add(titleLabel, 0, 0);
+            titleLabel.Margin = new Padding(0);
+            titleBar.Controls.Add(titleLabel, 0, 0);
+
+            var saveButton = AddButton(titleBar, "保存为新布局", 0, 0, true, (s, e) => SaveNew());
+            saveButton.Dock = DockStyle.Fill;
+            saveButton.Margin = new Padding(6, 4, 0, 4);
+            titleBar.Controls.Add(saveButton, 1, 0);
+
+            var quickButton = AddButton(titleBar, "快速保存", 0, 0, false, (s, e) => SaveNewQuick());
+            quickButton.Dock = DockStyle.Fill;
+            quickButton.Margin = new Padding(8, 4, 0, 4);
+            titleBar.Controls.Add(quickButton, 2, 0);
+
+            moreButton = AddButton(titleBar, "更多 ▾", 0, 0, false, (s, e) => ShowMoreMenu());
+            moreButton.Dock = DockStyle.Fill;
+            moreButton.Margin = new Padding(8, 4, 0, 4);
+            titleBar.Controls.Add(moreButton, 3, 0);
 
             sectionLabel = new Label();
             sectionLabel.Text = "选择一个工作布局";
@@ -4588,19 +4621,22 @@ namespace WindowLayoutLauncher
             var body = new TableLayoutPanel();
             body.Dock = DockStyle.Fill;
             body.BackColor = Color.Transparent;
-            body.ColumnCount = 2;
+            body.ColumnCount = 1;
             body.RowCount = 1;
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 214F));
+            body.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             body.Margin = new Padding(0, 8, 0, 10);
             root.Controls.Add(body, 0, 3);
 
             card = new GlassPanel();
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(0, 0, 20, 0);
+            card.Margin = new Padding(0);
             card.Padding = new Padding(22);
             card.FillColor = UiTheme.Panel;
             body.Controls.Add(card, 0, 0);
+
+            listNameFont = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
+            listMetaFont = new Font("Microsoft YaHei UI", 8.5F);
 
             listBox = new ListBox();
             listBox.Dock = DockStyle.Fill;
@@ -4621,7 +4657,7 @@ namespace WindowLayoutLauncher
             listTip = new ToolTip();
             listTip.InitialDelay = 350;
             listTip.ReshowDelay = 150;
-            listTip.SetToolTip(listBox, "点击卡片右侧的蓝色播放图标可直接开始该布局");
+            listTip.SetToolTip(listBox, "点击卡片名称右侧的蓝色播放图标可直接开始该布局；在卡片上单击右键可打开操作菜单");
             listBox.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
@@ -4638,80 +4674,44 @@ namespace WindowLayoutLauncher
             };
             card.Controls.Add(listBox);
 
-            var actionScroll = new Panel();
-            actionScroll.Dock = DockStyle.Fill;
-            actionScroll.BackColor = Color.Transparent;
-            actionScroll.AutoScroll = true;
-            actionScroll.AutoScrollMinSize = new Size(0, 568);
-            actionScroll.Margin = new Padding(0);
-            body.Controls.Add(actionScroll, 1, 0);
-
-            var actions = new TableLayoutPanel();
-            actions.Dock = DockStyle.Top;
-            actions.Height = 568;
-            actions.BackColor = Color.Transparent;
-            actions.AutoScroll = false;
-            actions.ColumnCount = 1;
-            actions.RowCount = 11;
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 180F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 108F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            actionScroll.Controls.Add(actions);
-
-            openButton = AddButton(actions, "打开布局", 0, 0, true, (s, e) => RestoreSelected());
-            openButton.Dock = DockStyle.Top;
-            openButton.Margin = new Padding(8, 0, 8, 0);
-            actions.Controls.Add(openButton, 0, 0);
-
-            var manageGroup = AddActionGroup(
-                new[] { "保存为新布局", "快速保存", "覆盖所选布局", "重命名布局", "删除布局" },
-                new EventHandler[] { (s, e) => SaveNew(), (s, e) => SaveNewQuick(), (s, e) => OverwriteSelected(), (s, e) => RenameSelected(), (s, e) => DeleteSelected() });
-            manageGroup.Dock = DockStyle.Fill;
-            manageGroup.Margin = new Padding(0);
-            actions.Controls.Add(manageGroup, 0, 2);
-
-            var shareGroup = AddActionGroup(
-                new[] { "导出 JSON", "导入 JSON", "网页地址" },
-                new EventHandler[] { (s, e) => ExportSelected(), (s, e) => ImportLayout(), (s, e) => EditBrowserUrls() });
-            shareGroup.Dock = DockStyle.Fill;
-            shareGroup.Margin = new Padding(0);
-            actions.Controls.Add(shareGroup, 0, 4);
-
-            var fileGroup = AddActionGroup(
-                new[] { "打开布局文件夹", "刷新布局" },
-                new EventHandler[] { (s, e) => Process.Start("explorer.exe", manager.LayoutDir), (s, e) => RefreshLayouts() });
-            fileGroup.Dock = DockStyle.Fill;
-            fileGroup.Margin = new Padding(0);
-            actions.Controls.Add(fileGroup, 0, 6);
-
-            var settingsGroup = AddActionGroup(
-                new[] { "布局快捷键…", "不保存的窗口…" },
-                new EventHandler[] { (s, e) => ShowHotkeys(), (s, e) => ShowExcludedWindows() });
-            settingsGroup.Dock = DockStyle.Fill;
-            settingsGroup.Margin = new Padding(0);
-            actions.Controls.Add(settingsGroup, 0, 8);
-
-            var aboutButton = AddButton(actions, "关于 / 检查更新", 0, 0, false, (s, e) => ShowAbout());
-            aboutButton.Dock = DockStyle.Top;
-            aboutButton.Margin = new Padding(8, 0, 8, 0);
-            aboutButton.Height = 34;
-            actions.Controls.Add(aboutButton, 0, 10);
-            actionScroll.HorizontalScroll.Enabled = false;
-            actionScroll.HorizontalScroll.Visible = false;
-            actionScroll.HorizontalScroll.Maximum = 0;
-            actionScroll.SizeChanged += (s, e) =>
+            // 卡片右键菜单：只放与这张布局相关的操作
+            cardMenu = new ContextMenuStrip();
+            cardMenu.Font = new Font("Microsoft YaHei UI", 9F);
+            cardMenu.ShowImageMargin = false;
+            cardMenu.Opening += (s, e) =>
             {
-                actionScroll.HorizontalScroll.Maximum = 0;
-                actionScroll.HorizontalScroll.Visible = false;
+                if (SelectedLayout() == null)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                BuildCardMenu();
             };
+            listBox.ContextMenuStrip = cardMenu;
+
+            // “更多”菜单：全局操作（与单张布局无关）
+            moreMenu = new ContextMenuStrip();
+            moreMenu.Font = new Font("Microsoft YaHei UI", 9F);
+            moreMenu.ShowImageMargin = false;
+            moreMenu.Items.Add("导入布局 JSON…", null, (s, e) => ImportLayout());
+            moreMenu.Items.Add("打开布局文件夹", null, (s, e) => Process.Start("explorer.exe", manager.LayoutDir));
+            moreMenu.Items.Add("刷新布局 (F5)", null, (s, e) => RefreshLayouts());
+            moreMenu.Items.Add(new ToolStripSeparator());
+            moreMenu.Items.Add("布局快捷键…", null, (s, e) => ShowHotkeys());
+            moreMenu.Items.Add("不保存的窗口…", null, (s, e) => ShowExcludedWindows());
+            moreMenu.Items.Add(new ToolStripSeparator());
+            moreMenu.Items.Add("关于 / 检查更新", null, (s, e) => ShowAbout());
+
+            var footer = new TableLayoutPanel();
+            footer.Dock = DockStyle.Fill;
+            footer.BackColor = Color.Transparent;
+            footer.Margin = new Padding(0);
+            footer.ColumnCount = 2;
+            footer.RowCount = 1;
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.Controls.Add(footer, 0, 4);
 
             statusLabel = new Label();
             statusLabel.Dock = DockStyle.Fill;
@@ -4719,7 +4719,19 @@ namespace WindowLayoutLauncher
             statusLabel.BackColor = Color.Transparent;
             statusLabel.AutoEllipsis = true;
             statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            root.Controls.Add(statusLabel, 0, 4);
+            statusLabel.Margin = new Padding(0);
+            footer.Controls.Add(statusLabel, 0, 0);
+
+            var rightClickHint = new Label();
+            rightClickHint.Text = "在布局卡片上单击右键可打开菜单 · 双击可开始工作";
+            rightClickHint.AutoSize = true;
+            rightClickHint.Anchor = AnchorStyles.Right;
+            rightClickHint.ForeColor = Color.FromArgb(104, 120, 138);
+            rightClickHint.BackColor = Color.Transparent;
+            rightClickHint.Font = new Font("Microsoft YaHei UI", 8.5F);
+            rightClickHint.TextAlign = ContentAlignment.MiddleRight;
+            rightClickHint.Margin = new Padding(12, 0, 0, 0);
+            footer.Controls.Add(rightClickHint, 1, 0);
 
             Shown += OnFirstShown;
             KeyDown += (s, e) =>
@@ -4753,6 +4765,57 @@ namespace WindowLayoutLauncher
                     }
                 }
             }
+        }
+
+        private void ShowMoreMenu()
+        {
+            if (moreButton == null || moreMenu == null) return;
+            moreMenu.Show(moreButton, new Point(moreButton.Width, moreButton.Height + 2), ToolStripDropDownDirection.BelowLeft);
+        }
+
+        /// <summary>按当前选中的布局重建右键菜单（开始、覆盖、重命名、网页地址、导出、快捷键、删除）。</summary>
+        private void BuildCardMenu()
+        {
+            if (cardMenu == null) return;
+            cardMenu.Items.Clear();
+            var selected = SelectedLayout();
+            if (selected == null) return;
+
+            var mode = string.IsNullOrWhiteSpace(selected.TaskMode) ? "工作" : selected.TaskMode;
+            var startItem = new ToolStripMenuItem("开始" + mode + (string.IsNullOrWhiteSpace(selected.Hotkey) ? "" : "（" + selected.Hotkey + "）"));
+            startItem.Font = new Font(cardMenu.Font, FontStyle.Bold);
+            startItem.Click += (s, e) => RestoreSelected();
+            cardMenu.Items.Add(startItem);
+
+            var overwriteItem = new ToolStripMenuItem("用当前窗口覆盖此布局…");
+            overwriteItem.Click += (s, e) => OverwriteSelected();
+            cardMenu.Items.Add(overwriteItem);
+
+            var renameItem = new ToolStripMenuItem("重命名布局…");
+            renameItem.Click += (s, e) => RenameSelected();
+            cardMenu.Items.Add(renameItem);
+
+            var urlsItem = new ToolStripMenuItem("网页地址…");
+            urlsItem.Enabled = !selected.Quick;
+            urlsItem.ToolTipText = selected.Quick ? "快速模式保存的布局不记录网页地址" : "查看或修改这个布局保存的浏览器网页";
+            urlsItem.Click += (s, e) => EditBrowserUrls();
+            cardMenu.Items.Add(urlsItem);
+
+            var exportItem = new ToolStripMenuItem("导出 JSON…");
+            exportItem.Click += (s, e) => ExportSelected();
+            cardMenu.Items.Add(exportItem);
+
+            cardMenu.Items.Add(new ToolStripSeparator());
+
+            var hotkeyItem = new ToolStripMenuItem("布局快捷键…");
+            hotkeyItem.Click += (s, e) => ShowHotkeys();
+            cardMenu.Items.Add(hotkeyItem);
+
+            cardMenu.Items.Add(new ToolStripSeparator());
+
+            var deleteItem = new ToolStripMenuItem("删除布局…");
+            deleteItem.Click += (s, e) => DeleteSelected();
+            cardMenu.Items.Add(deleteItem);
         }
 
         private void ShowAbout()
@@ -5053,34 +5116,11 @@ namespace WindowLayoutLauncher
             return button;
         }
 
-        private Control AddActionGroup(string[] labels, EventHandler[] handlers)
-        {
-            var group = new TableLayoutPanel();
-            group.BackColor = Color.Transparent;
-            group.ColumnCount = 1;
-            group.RowCount = labels.Length;
-            group.Margin = new Padding(0);
-            for (int i = 0; i < labels.Length; i++)
-            {
-                group.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
-            }
-
-            for (int i = 0; i < labels.Length; i++)
-            {
-                var button = AddButton(group, labels[i], 0, 0, false, handlers[i]);
-                button.Dock = DockStyle.Fill;
-                button.Margin = new Padding(6, 2, 6, 2);
-                group.Controls.Add(button, 0, i);
-            }
-            return group;
-        }
-
         private int HitTestStartIcon(Point location)
         {
             int index = listBox.IndexFromPoint(location);
             if (index < 0 || index >= listBox.Items.Count) return -1;
-            var bounds = listBox.GetItemRectangle(index);
-            return GetStartIconRect(bounds).Contains(location) ? index : -1;
+            return GetStartIconRect(index).Contains(location) ? index : -1;
         }
 
         private void InvalidateLayoutItem(int index)
@@ -5101,7 +5141,7 @@ namespace WindowLayoutLauncher
             {
                 listTip.SetToolTip(listBox, index >= 0
                     ? "开始工作：直接切换到“" + ((listBox.Items[index] as LayoutSummary) != null ? ((LayoutSummary)listBox.Items[index]).Name : "") + "”布局"
-                    : "点击卡片名称右侧的蓝色播放图标，可直接开始该布局");
+                    : "点击卡片名称右侧的蓝色播放图标可直接开始；右键卡片打开操作菜单");
             }
         }
 
@@ -5115,6 +5155,16 @@ namespace WindowLayoutLauncher
 
         private void LayoutListMouseDown(object sender, MouseEventArgs e)
         {
+            if (e.Button == MouseButtons.Right)
+            {
+                // 右键时先选中指针下的卡片，菜单里的操作就以它为准
+                int rightIndex = listBox.IndexFromPoint(e.Location);
+                if (rightIndex >= 0 && rightIndex < listBox.Items.Count && listBox.SelectedIndex != rightIndex)
+                {
+                    listBox.SelectedIndex = rightIndex;
+                }
+                return;
+            }
             if (e.Button != MouseButtons.Left) return;
             int index = HitTestStartIcon(e.Location);
             if (index < 0)
@@ -5225,16 +5275,12 @@ namespace WindowLayoutLauncher
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
             int textLeft = rect.Left + (selected ? 24 : 14);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
-            var iconRect = GetStartIconRect(e.Bounds);
+            var iconRect = ComputeStartIconRect(e.Bounds, selected, name);
             int nameWidth = Math.Max(40, iconRect.Left - 8 - textLeft);
             int textWidth = rect.Width - 30 - (previewWidth > 0 ? previewWidth + 12 : 0);
-            using (var nameFont = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold))
-            using (var metaFont = new Font("Microsoft YaHei UI", 8.5F))
-            {
-                TextRenderer.DrawText(e.Graphics, name, nameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(e.Graphics, "开始" + mode, metaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(e.Graphics, meta, metaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            }
+            TextRenderer.DrawText(e.Graphics, name, listNameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(e.Graphics, "开始" + mode, listMetaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(e.Graphics, meta, listMetaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             if (previewWidth > 0 && item != null)
             {
                 DrawLayoutPreview(e.Graphics, item, new Rectangle(rect.Right - previewWidth - 12, rect.Top + 13, previewWidth, rect.Height - 26));
@@ -5251,13 +5297,26 @@ namespace WindowLayoutLauncher
         }
 
         /// <summary>卡片名称右侧“开始工作”图标按钮的区域（与 DrawLayoutItem 保持一致）。</summary>
-        private static Rectangle GetStartIconRect(Rectangle bounds)
+        private Rectangle GetStartIconRect(int index)
+        {
+            if (index < 0 || index >= listBox.Items.Count) return Rectangle.Empty;
+            var item = listBox.Items[index] as LayoutSummary;
+            var name = item == null ? listBox.Items[index].ToString() : item.Name;
+            return ComputeStartIconRect(listBox.GetItemRectangle(index), listBox.SelectedIndex == index, name);
+        }
+
+        private Rectangle ComputeStartIconRect(Rectangle bounds, bool selected, string name)
         {
             var rect = GetCardRect(bounds);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
+            int textLeft = rect.Left + (selected ? 24 : 14);
+            int contentRight = previewWidth > 0 ? rect.Right - previewWidth - 12 - 10 : rect.Right - 10;
             const int size = 30;
-            int right = previewWidth > 0 ? rect.Right - previewWidth - 12 - 10 : rect.Right - 10;
-            return new Rectangle(right - size, rect.Top + 10, size, size);
+            var measureFont = listNameFont ?? new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
+            int nameWidth = TextRenderer.MeasureText(name ?? "", measureFont, new Size(10000, 24), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            int iconX = Math.Min(textLeft + nameWidth + 10, contentRight - size);
+            if (iconX < textLeft) iconX = textLeft;
+            return new Rectangle(iconX, rect.Top + 10, size, size);
         }
 
         private void DrawStartIcon(Graphics g, Rectangle r, bool hover, bool pressed)
@@ -5393,9 +5452,7 @@ namespace WindowLayoutLauncher
 
         private void UpdateSelectedLayoutUi()
         {
-            var selected = SelectedLayout();
-            if (openButton == null) return;
-            openButton.Text = selected == null ? "打开布局" : "开始" + (string.IsNullOrWhiteSpace(selected.TaskMode) ? "工作" : selected.TaskMode);
+            if (listBox != null) listBox.Invalidate();
         }
 
         private LayoutSummary SelectedLayout()
@@ -5530,6 +5587,14 @@ namespace WindowLayoutLauncher
             if (selected == null)
             {
                 statusLabel.Text = "先选一个要覆盖的布局。";
+                return;
+            }
+            var confirm = MessageBox.Show(this,
+                "用当前打开的窗口覆盖布局“" + selected.Name + "”？\n\n覆盖后，这个布局原来记录的窗口位置和网页会被当前窗口替换。",
+                "确认覆盖", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (confirm != DialogResult.OK)
+            {
+                statusLabel.Text = "已取消覆盖。";
                 return;
             }
             // 覆盖时沿用这个布局原来的模式：快速布局仍快速保存，普通布局仍记录网页
