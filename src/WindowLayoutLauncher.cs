@@ -809,7 +809,7 @@ namespace WindowLayoutLauncher
         [DataMember(Name = "hotkey", EmitDefaultValue = false)]
         public string Hotkey { get; set; }
 
-        /// <summary>鼠标触发：none / ctrl_middle / ctrl_right / middle / right。</summary>
+        /// <summary>鼠标触发：none / ctrl_middle / ctrl_right / hold_middle / hold_right。</summary>
         [DataMember(Name = "mouse", EmitDefaultValue = false)]
         public string MouseTrigger { get; set; }
     }
@@ -820,15 +820,13 @@ namespace WindowLayoutLauncher
         public const string MouseNone = "none";
         public const string MouseCtrlMiddle = "ctrl_middle";
         public const string MouseCtrlRight = "ctrl_right";
-        public const string MouseMiddle = "middle";
-        public const string MouseRight = "right";
         public const string MouseHoldMiddle = "hold_middle";
         public const string MouseHoldRight = "hold_right";
 
-        /// <summary>鼠标触发选项（与 MouseLabels 一一对应）。</summary>
+        /// <summary>鼠标触发选项（与 MouseLabels 一一对应）：仅保留 Ctrl+鼠标按键 与 长按鼠标按键。</summary>
         public static readonly string[] MouseValues =
         {
-            MouseNone, MouseCtrlMiddle, MouseCtrlRight, MouseMiddle, MouseRight, MouseHoldMiddle, MouseHoldRight
+            MouseNone, MouseCtrlMiddle, MouseCtrlRight, MouseHoldMiddle, MouseHoldRight
         };
 
         public static readonly string[] MouseLabels =
@@ -836,8 +834,6 @@ namespace WindowLayoutLauncher
             "不使用",
             "Ctrl + 鼠标中键",
             "Ctrl + 鼠标右键",
-            "鼠标中键",
-            "鼠标右键（会接管系统右键菜单）",
             "长按鼠标中键（按住约 0.4 秒）",
             "长按鼠标右键（按住约 0.4 秒）"
         };
@@ -860,14 +856,6 @@ namespace WindowLayoutLauncher
                 case "不使用":
                 case "关闭":
                     return MouseNone;
-                case "middle":
-                case "mmb":
-                case "mouse_middle":
-                    return MouseMiddle;
-                case "right":
-                case "rmb":
-                case "mouse_right":
-                    return MouseRight;
                 case "ctrl_middle":
                 case "middle_ctrl":
                     return MouseCtrlMiddle;
@@ -904,8 +892,6 @@ namespace WindowLayoutLauncher
             {
                 case MouseCtrlMiddle: return "Ctrl + 鼠标中键";
                 case MouseCtrlRight: return "Ctrl + 鼠标右键";
-                case MouseMiddle: return "鼠标中键";
-                case MouseRight: return "鼠标右键";
                 case MouseHoldMiddle: return "长按鼠标中键";
                 case MouseHoldRight: return "长按鼠标右键";
                 default: return "关闭";
@@ -1169,9 +1155,10 @@ namespace WindowLayoutLauncher
 
             var visibleWindows = topWindows.Where(w => !w.IsMinimized).ToList();
             var browserWindows = new List<WindowInfo>();
-            // 快速模式不读标签页和网址，只按进程名挑出浏览器窗口，免去逐个窗口的界面树探测
+            // 快速模式不读标签页和网址，只按进程名挑出浏览器窗口，免去逐个窗口的界面树探测；
+            // 最小化的浏览器也一并记下（用它的“正常位置”代替 -32000 的坐标），恢复时能把它摆回原位
             var browserCandidates = quick
-                ? (IEnumerable<WindowInfo>)visibleWindows.Where(IsQuickBrowserWindow)
+                ? (IEnumerable<WindowInfo>)topWindows.Where(IsQuickBrowserWindow)
                 : BrowserProbe.FilterBrowserWindows(visibleWindows, 6000);
             foreach (var candidate in browserCandidates)
             {
@@ -1202,16 +1189,25 @@ namespace WindowLayoutLauncher
                 if (quick)
                 {
                     // 快速模式：只记窗口位置和所属进程，不记录网页地址、标签页、标题与浏览器配置
+                    int bx = browser.X, by = browser.Y, bw = browser.W, bh = browser.H;
+                    if (browser.IsMinimized)
+                    {
+                        var normal = WindowTools.GetNormalPlacement(browser.Hwnd);
+                        if (normal.Width > 0 && normal.Height > 0)
+                        {
+                            bx = normal.X; by = normal.Y; bw = normal.Width; bh = normal.Height;
+                        }
+                    }
                     var quickItem = new LayoutItem
                     {
                         Kind = "browser",
                         Browser = QuickBrowserFamily(browser.ProcessName),
                         ProcessName = browser.ProcessName,
                         ExePath = WindowTools.GetProcessPath(browser.ProcessId),
-                        X = browser.X,
-                        Y = browser.Y,
-                        W = browser.W,
-                        H = browser.H
+                        X = bx,
+                        Y = by,
+                        W = bw,
+                        H = bh
                     };
                     WindowTools.AttachScreenPosition(quickItem, screens);
                     items.Add(quickItem);
@@ -1728,7 +1724,7 @@ namespace WindowLayoutLauncher
             return created.Hwnd;
         }
 
-        /// <summary>快速模式恢复：只在已打开的窗口里找同类浏览器窗口摆位置，不读取、不打开也不跳转任何网页。</summary>
+        /// <summary>快速模式恢复浏览器窗口：先找已打开的同类窗口（最小化的也算）；没有就开一个空白窗口再摆位置，绝不读取或跳转网页。</summary>
         private IntPtr FindExistingBrowserForQuickRestore(LayoutItem item, List<WindowInfo> existing, HashSet<IntPtr> used, out string failReason)
         {
             failReason = null;
@@ -1746,16 +1742,65 @@ namespace WindowLayoutLauncher
 
             var candidates = existing
                 .Where(w => !used.Contains(w.Hwnd) &&
-                            w.W >= 120 && w.H >= 90 &&
+                            (w.IsMinimized || (w.W >= 120 && w.H >= 90)) &&
                             IsQuickSameBrowserProcess(w, family, processName))
                 .OrderBy(w => w.IsMinimized ? 1 : 0)
                 .ThenBy(w => w.X).ThenBy(w => w.Y)
                 .ToList();
             if (candidates.Count > 0) return candidates[0].Hwnd;
 
-            failReason = "INFO:没有找到已打开的 " + BrowserProbe.FamilyLabel(family) +
-                         " 窗口，跳过（快速模式只摆已有窗口，不打开网页也不新开浏览器）";
-            return IntPtr.Zero;
+            // 没有现成的窗口：用浏览器程序开一个新窗口（只开空白/新标签页，不带任何网址和配置参数）
+            var exe = item.ExePath;
+            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+            {
+                exe = ResolveBrowserExe(family, processName);
+            }
+            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+            {
+                failReason = "没有找到已打开的 " + BrowserProbe.FamilyLabel(family) + " 窗口，也找不到浏览器程序";
+                return IntPtr.Zero;
+            }
+
+            var before = new HashSet<IntPtr>(existing.Select(w => w.Hwnd));
+            try
+            {
+                var args = "";
+                if (EqualsIgnoreCase(family, "edge") || EqualsIgnoreCase(family, "chrome") ||
+                    EqualsIgnoreCase(family, "chromium") || EqualsIgnoreCase(family, "brave") ||
+                    EqualsIgnoreCase(family, "vivaldi") || EqualsIgnoreCase(family, "opera"))
+                {
+                    args = "--new-window";
+                }
+                else if (EqualsIgnoreCase(family, "firefox"))
+                {
+                    args = "-new-window";
+                }
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = args,
+                    UseShellExecute = false
+                });
+            }
+            catch (Exception ex)
+            {
+                failReason = "启动 " + BrowserProbe.FamilyLabel(family) + " 失败: " + ex.Message;
+                return IntPtr.Zero;
+            }
+
+            var created = WaitFor(() =>
+            {
+                var all = WindowTools.GetTopLevelWindows();
+                return all.FirstOrDefault(w => !before.Contains(w.Hwnd) && !used.Contains(w.Hwnd) &&
+                                               (w.IsMinimized || (w.W >= 120 && w.H >= 90)) &&
+                                               IsQuickSameBrowserProcess(w, family, processName));
+            }, 8000);
+            if (created == null)
+            {
+                failReason = "等待 " + BrowserProbe.FamilyLabel(family) + " 窗口打开超时";
+                return IntPtr.Zero;
+            }
+            return created.Hwnd;
         }
 
         private static bool IsQuickSameBrowserProcess(WindowInfo window, string family, string processName)
@@ -2637,6 +2682,27 @@ namespace WindowLayoutLauncher
             rect.X = Math.Max(area.Left, Math.Min(rect.X, area.Right - rect.Width));
             rect.Y = Math.Max(area.Top, Math.Min(rect.Y, area.Bottom - rect.Height));
             return rect;
+        }
+
+        /// <summary>取窗口的正常位置（最小化时用它恢复前的摆放矩形，避免用到 -32000 的坐标）。</summary>
+        public static Rectangle GetNormalPlacement(IntPtr hwnd)
+        {
+            try
+            {
+                var placement = new Native.WINDOWPLACEMENT();
+                placement.length = Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
+                if (Native.GetWindowPlacement(hwnd, ref placement))
+                {
+                    var r = placement.rcNormalPosition;
+                    int w = r.Right - r.Left;
+                    int h = r.Bottom - r.Top;
+                    if (w > 0 && h > 0) return new Rectangle(r.Left, r.Top, w, h);
+                }
+            }
+            catch
+            {
+            }
+            return Rectangle.Empty;
         }
 
         public static bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height)
@@ -4307,6 +4373,58 @@ namespace WindowLayoutLauncher
 
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public POINT pt;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        public static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WINDOWPLACEMENT
+        {
+            public int length;
+            public int flags;
+            public int showCmd;
+            public POINT ptMinPosition;
+            public POINT ptMaxPosition;
+            public RECT rcNormalPosition;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll")]
+        public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        [DllImport("user32.dll")]
+        public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
     }
 
     public static class TaskbarIntegration
@@ -4663,6 +4781,276 @@ namespace WindowLayoutLauncher
         }
     }
 
+    /// <summary>自绘的双缓冲卡片列表：整块一次绘制完成，避免系统 ListBox 选中/悬停重绘时卡片闪烁。</summary>
+    public class LayoutCardList : Control
+    {
+        public readonly List<LayoutSummary> Items = new List<LayoutSummary>();
+        public int ItemHeight { get; set; }
+        /// <summary>绘制单张卡片：(Graphics, index, itemBounds, selected)。</summary>
+        public Action<Graphics, int, Rectangle, bool> DrawCard { get; set; }
+        public event EventHandler SelectedIndexChanged;
+
+        private int selectedIndex = -1;
+        private int scrollY;
+        private bool draggingThumb;
+        private int dragStartY;
+        private int dragStartScroll;
+
+        public LayoutCardList()
+        {
+            ItemHeight = 104;
+            BackColor = UiTheme.Panel;
+            TabStop = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable | ControlStyles.StandardClick |
+                     ControlStyles.StandardDoubleClick, true);
+        }
+
+        public int SelectedIndex
+        {
+            get { return selectedIndex; }
+            set
+            {
+                int next = value;
+                if (next < -1) next = -1;
+                if (next >= Items.Count) next = Items.Count - 1;
+                if (next == selectedIndex) return;
+                selectedIndex = next;
+                EnsureSelectionVisible();
+                Invalidate();
+                var handler = SelectedIndexChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+        }
+
+        public LayoutSummary SelectedItem
+        {
+            get { return selectedIndex >= 0 && selectedIndex < Items.Count ? Items[selectedIndex] : null; }
+        }
+
+        private int MaxScroll
+        {
+            get { return Math.Max(0, Items.Count * ItemHeight - ClientSize.Height); }
+        }
+
+        private bool NeedsScrollbar
+        {
+            get { return Items.Count * ItemHeight > ClientSize.Height; }
+        }
+
+        public void RefreshItems()
+        {
+            if (selectedIndex >= Items.Count) selectedIndex = Items.Count - 1;
+            if (Items.Count == 0) selectedIndex = -1;
+            if (scrollY > MaxScroll) scrollY = MaxScroll;
+            if (scrollY < 0) scrollY = 0;
+            Invalidate();
+        }
+
+        public Rectangle GetItemRectangle(int index)
+        {
+            if (index < 0 || index >= Items.Count) return Rectangle.Empty;
+            return new Rectangle(0, index * ItemHeight - scrollY, ClientSize.Width, ItemHeight);
+        }
+
+        public int IndexFromPoint(Point location)
+        {
+            int y = location.Y + scrollY;
+            if (y < 0) return -1;
+            int index = y / ItemHeight;
+            if (index < 0 || index >= Items.Count) return -1;
+            if (location.X < 0 || location.X > ClientSize.Width) return -1;
+            return index;
+        }
+
+        public void EnsureSelectionVisible()
+        {
+            EnsureVisible(selectedIndex);
+        }
+
+        private void EnsureVisible(int index)
+        {
+            if (index < 0 || index >= Items.Count) return;
+            int top = index * ItemHeight;
+            int bottom = top + ItemHeight;
+            if (top < scrollY) scrollY = top;
+            else if (bottom > scrollY + ClientSize.Height) scrollY = bottom - ClientSize.Height;
+            scrollY = Math.Max(0, Math.Min(scrollY, MaxScroll));
+        }
+
+        private void MoveSelection(int delta)
+        {
+            if (Items.Count == 0) return;
+            int next = selectedIndex < 0 ? 0 : selectedIndex + delta;
+            if (next < 0) next = 0;
+            if (next > Items.Count - 1) next = Items.Count - 1;
+            SelectedIndex = next;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // 背景在 OnPaint 里一次画完，这里不擦除，避免闪白
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            var clip = e.ClipRectangle;
+            int first = Math.Max(0, (clip.Top + scrollY) / ItemHeight);
+            int last = Math.Min(Items.Count - 1, (clip.Bottom + scrollY) / ItemHeight);
+            var render = DrawCard;
+            for (int i = first; i <= last; i++)
+            {
+                if (i < 0 || i >= Items.Count) continue;
+                var bounds = GetItemRectangle(i);
+                if (render != null) render(g, i, bounds, i == selectedIndex);
+            }
+            if (NeedsScrollbar) DrawScrollbar(g);
+        }
+
+        private void DrawScrollbar(Graphics g)
+        {
+            int trackHeight = ClientSize.Height;
+            if (trackHeight <= 0) return;
+            int total = Items.Count * ItemHeight;
+            int thumbHeight = Math.Max(28, (int)Math.Round(trackHeight * (double)trackHeight / total));
+            if (thumbHeight > trackHeight) thumbHeight = trackHeight;
+            int maxScroll = MaxScroll;
+            int thumbTop = maxScroll <= 0 ? 0 : (int)Math.Round((trackHeight - thumbHeight) * (double)scrollY / maxScroll);
+            int x = ClientSize.Width - 7;
+            using (var track = new SolidBrush(Color.FromArgb(70, 140, 160, 185)))
+            using (var thumb = new SolidBrush(Color.FromArgb(190, 120, 142, 168)))
+            {
+                g.FillRectangle(track, x, 2, 3, trackHeight - 4);
+                g.FillRectangle(thumb, x, thumbTop + 2, 3, Math.Max(10, thumbHeight - 4));
+            }
+        }
+
+        private void ScrollBy(int delta)
+        {
+            int next = Math.Max(0, Math.Min(MaxScroll, scrollY + delta));
+            if (next == scrollY) return;
+            scrollY = next;
+            Invalidate();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (!NeedsScrollbar) return;
+            int steps = e.Delta / 120;
+            if (steps == 0) steps = e.Delta > 0 ? 1 : -1;
+            ScrollBy(-steps * (ItemHeight / 2));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Focus();
+            if (!NeedsScrollbar) return;
+            if (e.X < ClientSize.Width - 10) return;
+            int total = Items.Count * ItemHeight;
+            int thumbHeight = Math.Max(28, (int)Math.Round(ClientSize.Height * (double)ClientSize.Height / total));
+            int maxScroll = MaxScroll;
+            int thumbTop = maxScroll <= 0 ? 0 : (int)Math.Round((ClientSize.Height - thumbHeight) * (double)scrollY / maxScroll);
+            if (e.Y >= thumbTop && e.Y <= thumbTop + thumbHeight)
+            {
+                draggingThumb = true;
+                dragStartY = e.Y;
+                dragStartScroll = scrollY;
+            }
+            else
+            {
+                // 点到轨道空白处：直接翻页定位
+                int want = e.Y < thumbTop ? scrollY - ClientSize.Height : scrollY + ClientSize.Height;
+                ScrollBy(want - scrollY);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!draggingThumb || !NeedsScrollbar) return;
+            int total = Items.Count * ItemHeight;
+            int thumbHeight = Math.Max(28, (int)Math.Round(ClientSize.Height * (double)ClientSize.Height / total));
+            int range = Math.Max(1, ClientSize.Height - thumbHeight);
+            int maxScroll = MaxScroll;
+            int dy = e.Y - dragStartY;
+            int wantScroll = dragStartScroll + (int)Math.Round(dy * (double)maxScroll / range);
+            int next = Math.Max(0, Math.Min(maxScroll, wantScroll));
+            if (next != scrollY)
+            {
+                scrollY = next;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            draggingThumb = false;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (!draggingThumb) Cursor = Cursors.Default;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (scrollY > MaxScroll) scrollY = MaxScroll;
+            Invalidate();
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            var key = keyData & Keys.KeyCode;
+            if (key == Keys.Up || key == Keys.Down || key == Keys.PageUp || key == Keys.PageDown ||
+                key == Keys.Home || key == Keys.End || key == Keys.Enter)
+            {
+                return true;
+            }
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.Handled) return;
+            switch (e.KeyCode)
+            {
+                case Keys.Up:
+                    MoveSelection(-1);
+                    e.Handled = true;
+                    break;
+                case Keys.Down:
+                    MoveSelection(1);
+                    e.Handled = true;
+                    break;
+                case Keys.PageUp:
+                    MoveSelection(-Math.Max(1, ClientSize.Height / ItemHeight));
+                    e.Handled = true;
+                    break;
+                case Keys.PageDown:
+                    MoveSelection(Math.Max(1, ClientSize.Height / ItemHeight));
+                    e.Handled = true;
+                    break;
+                case Keys.Home:
+                    MoveSelection(-Items.Count);
+                    e.Handled = true;
+                    break;
+                case Keys.End:
+                    MoveSelection(Items.Count);
+                    e.Handled = true;
+                    break;
+            }
+        }
+    }
+
     public class GlassButton : Button
     {
         private bool hover;
@@ -4795,7 +5183,7 @@ namespace WindowLayoutLauncher
         private Label titleLabel;
         private Label sectionLabel;
         private Label hintLabel;
-        private ListBox listBox;
+        private LayoutCardList listBox;
         private Label statusLabel;
         private GlassPanel card;
         private GlassButton moreButton;
@@ -4840,21 +5228,34 @@ namespace WindowLayoutLauncher
         private ToolStripMenuItem trayPanelItem;
         private string panelHotkeyFailed = "";
         private string panelHotkeyError = "";
+        private const uint WmKeyboardHookStop = 0x8001;
+        private const byte KeyEventKeyUp = 0x0002;
+        private Thread panelKeyboardHookThread;
+        private uint panelKeyboardHookThreadId;
         private Native.HookProc panelKeyboardHookProc;
         private IntPtr panelKeyboardHookHandle = IntPtr.Zero;
         private uint panelHotkeyModifiers;
         private uint panelHotkeyVk;
-        private bool panelHotkeyHeld;
-        private bool panelHotkeyNeedsWin;
-        private bool panelHotkeyWinUsed;
-        private int panelHotkeyWinUsedVk;
+        // Win 键被钩子暂时“按”住（不交给系统），用来安全地截获 Win+1 之类的组合：
+        // 命中面板快捷键时全程不交给系统；否则补发 Win 键，让 Win+W、Win+D 等组合照常生效。
+        private bool winHeldHooked;
+        private int winHeldVk;
+        private bool winHeldConsumed;
+        private bool swallowHotkeyUp;
+        private const uint WmMouseHookStop = 0x8000;
+        private Thread mouseHookThread;
+        private uint mouseHookThreadId;
         private Native.HookProc mouseHookProc;
         private IntPtr mouseHookHandle = IntPtr.Zero;
-        private string mouseHookButton = "";
-        private bool mouseHookNeedCtrl;
-        private bool mouseHookHoldMode;
-        private string mouseHookError = "";
-        private System.Windows.Forms.Timer mouseHoldTimer;
+        private volatile string mouseHookButton = "";
+        private volatile bool mouseHookNeedCtrl;
+        private volatile bool mouseHookHoldMode;
+        private volatile bool mouseHookActive;
+        private volatile string mouseHookError = "";
+        private volatile bool mousePanelOpen;
+        private volatile bool mouseTriggerAllowed = true;
+        private readonly object mouseHoldLock = new object();
+        private System.Threading.Timer mouseHoldTimer;
         private bool mouseHoldPending;
         private bool mouseHoldTriggered;
         private string mouseHoldButton = "";
@@ -4971,16 +5372,11 @@ namespace WindowLayoutLauncher
             listNameFont = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
             listMetaFont = new Font("Microsoft YaHei UI", 8.5F);
 
-            listBox = new ListBox();
+            listBox = new LayoutCardList();
             listBox.Dock = DockStyle.Fill;
-            listBox.DisplayMember = "Display";
             listBox.BackColor = UiTheme.Panel;
-            listBox.ForeColor = UiTheme.Ink;
-            listBox.BorderStyle = BorderStyle.None;
-            listBox.DrawMode = DrawMode.OwnerDrawFixed;
             listBox.ItemHeight = 104;
-            listBox.IntegralHeight = false;
-            listBox.DrawItem += DrawLayoutItem;
+            listBox.DrawCard = DrawLayoutCard;
             listBox.MouseMove += LayoutListMouseMove;
             listBox.MouseLeave += (s, e) => { SetHoverIcon(-1); listBox.Cursor = Cursors.Default; };
             listBox.MouseDown += LayoutListMouseDown;
@@ -5259,8 +5655,6 @@ namespace WindowLayoutLauncher
             try { Native.UnregisterHotKey(Handle, QuickPanelHotkeyId); } catch { }
             panelHotkeyModifiers = 0;
             panelHotkeyVk = 0;
-            panelHotkeyNeedsWin = false;
-            panelHotkeyWinUsedVk = 0;
 
             var hotkey = QuickPanelTrigger.NormalizeHotkey(config == null ? null : config.Hotkey) ?? "";
             if (hotkey.Length == 0) return;
@@ -5272,90 +5666,227 @@ namespace WindowLayoutLauncher
                 return;
             }
 
-            // 系统或其它程序已占用这个组合键：用低级键盘钩子截获，仍让面板快捷键可用
+            // 系统或其它程序已占用这个组合键（Win+1 就是任务栏的快捷键）：用低级键盘钩子截获
             panelHotkeyModifiers = mods;
             panelHotkeyVk = vk;
-            panelHotkeyNeedsWin = (mods & HotkeyUtil.ModWin) != 0;
+            StartPanelKeyboardHookThread();
+        }
+
+        private void StartPanelKeyboardHookThread()
+        {
             try
             {
-                if (panelKeyboardHookProc == null) panelKeyboardHookProc = PanelKeyboardHookCallback;
-                panelKeyboardHookHandle = Native.SetWindowsHookEx(WhKeyboardLl, panelKeyboardHookProc, Native.GetModuleHandle(null), 0);
+                var ready = new ManualResetEvent(false);
+                var thread = new Thread(delegate() { PanelKeyboardHookThreadProc(ready); });
+                thread.IsBackground = true;
+                thread.Name = "WindowLayoutLauncher Keyboard Hook";
+                panelKeyboardHookThread = thread;
+                panelKeyboardHookThreadId = 0;
+                thread.Start();
+                ready.WaitOne(1500);
+                ready.Close();
                 if (panelKeyboardHookHandle == IntPtr.Zero)
                 {
-                    panelHotkeyError = "SetWindowsHookEx 失败，错误码 " + Marshal.GetLastWin32Error();
-                    panelHotkeyFailed = hotkey;
+                    if (panelHotkeyError.Length == 0) panelHotkeyError = "键盘钩子线程启动失败";
+                    panelHotkeyFailed = QuickPanelTrigger.NormalizeHotkey(panelHotkeyModifiers == 0 && panelHotkeyVk == 0 ? "" : HotkeyNameFromParsed(panelHotkeyModifiers, panelHotkeyVk));
+                    if (panelHotkeyFailed.Length == 0) panelHotkeyFailed = "快捷键";
                 }
             }
             catch (Exception ex)
             {
-                panelKeyboardHookHandle = IntPtr.Zero;
                 panelHotkeyError = ex.Message;
-                panelHotkeyFailed = hotkey;
+                panelHotkeyFailed = "快捷键";
+            }
+        }
+
+        private static string HotkeyNameFromParsed(uint mods, uint vk)
+        {
+            var parts = new List<string>();
+            if ((mods & HotkeyUtil.ModControl) != 0) parts.Add("Ctrl");
+            if ((mods & HotkeyUtil.ModAlt) != 0) parts.Add("Alt");
+            if ((mods & HotkeyUtil.ModShift) != 0) parts.Add("Shift");
+            if ((mods & HotkeyUtil.ModWin) != 0) parts.Add("Win");
+            var key = (Keys)vk;
+            parts.Add(key == Keys.None ? vk.ToString() : key.ToString());
+            return string.Join("+", parts.ToArray());
+        }
+
+        /// <summary>键盘钩子线程：安装 WH_KEYBOARD_LL 并泵消息，保证界面线程繁忙时钩子也不会被系统悄悄移除。</summary>
+        private void PanelKeyboardHookThreadProc(ManualResetEvent ready)
+        {
+            try
+            {
+                panelKeyboardHookThreadId = Native.GetCurrentThreadId();
+                panelKeyboardHookProc = PanelKeyboardHookCallback;
+                panelKeyboardHookHandle = Native.SetWindowsHookEx(WhKeyboardLl, panelKeyboardHookProc, Native.GetModuleHandle(null), 0);
+                if (panelKeyboardHookHandle == IntPtr.Zero)
+                {
+                    panelHotkeyError = "SetWindowsHookEx 失败，错误码 " + Marshal.GetLastWin32Error();
+                    ready.Set();
+                    return;
+                }
+                ready.Set();
+                Native.MSG msg;
+                while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    if (msg.message == WmKeyboardHookStop) break;
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessage(ref msg);
+                }
+            }
+            catch (Exception ex)
+            {
+                panelHotkeyError = ex.Message;
+                if (ready != null && !ready.SafeWaitHandle.IsClosed)
+                {
+                    try { ready.Set(); } catch { }
+                }
+            }
+            finally
+            {
+                var hook = panelKeyboardHookHandle;
+                panelKeyboardHookHandle = IntPtr.Zero;
+                if (hook != IntPtr.Zero)
+                {
+                    try { Native.UnhookWindowsHookEx(hook); } catch { }
+                }
+                panelKeyboardHookThreadId = 0;
+                winHeldHooked = false;
+                winHeldVk = 0;
+                winHeldConsumed = false;
+                swallowHotkeyUp = false;
             }
         }
 
         private void UninstallPanelKeyboardHook()
         {
-            if (panelKeyboardHookHandle != IntPtr.Zero)
+            winHeldHooked = false;
+            winHeldVk = 0;
+            winHeldConsumed = false;
+            swallowHotkeyUp = false;
+            var thread = panelKeyboardHookThread;
+            var tid = panelKeyboardHookThreadId;
+            panelKeyboardHookThread = null;
+            if (thread != null && thread.IsAlive)
             {
-                try { Native.UnhookWindowsHookEx(panelKeyboardHookHandle); }
-                catch { }
-                panelKeyboardHookHandle = IntPtr.Zero;
+                if (tid != 0)
+                {
+                    try { Native.PostThreadMessage(tid, WmKeyboardHookStop, IntPtr.Zero, IntPtr.Zero); } catch { }
+                }
+                try { thread.Join(800); } catch { }
             }
-            panelHotkeyHeld = false;
-            panelHotkeyWinUsed = false;
-            panelHotkeyWinUsedVk = 0;
+            panelKeyboardHookHandle = IntPtr.Zero;
+        }
+
+        private static void InjectKey(int vk, bool up)
+        {
+            byte scan = (byte)Native.MapVirtualKey((uint)vk, 0);
+            Native.keybd_event((byte)vk, scan, up ? KeyEventKeyUp : 0u, UIntPtr.Zero);
+        }
+
+        private bool PanelHotkeyModifiersMatch(bool winDown)
+        {
+            bool ctrl = (Native.GetAsyncKeyState(VkControl) & 0x8000) != 0;
+            bool alt = (Native.GetAsyncKeyState(VkMenu) & 0x8000) != 0;
+            bool shift = (Native.GetAsyncKeyState(VkShift) & 0x8000) != 0;
+            return ((panelHotkeyModifiers & HotkeyUtil.ModControl) != 0) == ctrl &&
+                   ((panelHotkeyModifiers & HotkeyUtil.ModAlt) != 0) == alt &&
+                   ((panelHotkeyModifiers & HotkeyUtil.ModShift) != 0) == shift &&
+                   ((panelHotkeyModifiers & HotkeyUtil.ModWin) != 0) == winDown;
         }
 
         private IntPtr PanelKeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            IntPtr hook = panelKeyboardHookHandle;
             try
             {
-                if (nCode >= 0 && panelKeyboardHookHandle != IntPtr.Zero && panelHotkeyVk != 0)
+                if (nCode >= 0 && panelHotkeyVk != 0)
                 {
                     int message = wParam.ToInt32();
                     if (message == WmKeyDown || message == WmSysKeyDown || message == WmKeyUp || message == WmSysKeyUp)
                     {
                         var info = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                        // 钩子自己补发的按键（LLKHF_INJECTED）直接放行，避免递归处理
+                        if ((info.flags & 0x10) != 0) return Native.CallNextHookEx(hook, nCode, wParam, lParam);
+
                         int vk = (int)info.vkCode;
                         bool isDown = message == WmKeyDown || message == WmSysKeyDown;
+                        bool isWinKey = vk == VkLWin || vk == VkRWin;
 
-                        if (!isDown)
+                        if (isDown)
                         {
-                            if ((uint)vk == panelHotkeyVk) panelHotkeyHeld = false;
-                            if (panelHotkeyWinUsed && panelHotkeyWinUsedVk != 0 && vk == panelHotkeyWinUsedVk)
+                            if (isWinKey)
                             {
-                                // 吞掉 Win 抬起，避免系统把这次组合识别成单独按 Win 而弹出开始菜单
-                                panelHotkeyWinUsed = false;
-                                panelHotkeyWinUsedVk = 0;
-                                panelHotkeyHeld = false;
-                                return (IntPtr)1;
-                            }
-                        }
-                        else if ((uint)vk == panelHotkeyVk && Enabled)
-                        {
-                            bool ctrl = (Native.GetAsyncKeyState(VkControl) & 0x8000) != 0;
-                            bool alt = (Native.GetAsyncKeyState(VkMenu) & 0x8000) != 0;
-                            bool shift = (Native.GetAsyncKeyState(VkShift) & 0x8000) != 0;
-                            bool winLeft = (Native.GetAsyncKeyState(VkLWin) & 0x8000) != 0;
-                            bool winRight = (Native.GetAsyncKeyState(VkRWin) & 0x8000) != 0;
-                            bool win = winLeft || winRight;
-                            bool match = ((panelHotkeyModifiers & HotkeyUtil.ModControl) != 0) == ctrl &&
-                                         ((panelHotkeyModifiers & HotkeyUtil.ModAlt) != 0) == alt &&
-                                         ((panelHotkeyModifiers & HotkeyUtil.ModShift) != 0) == shift &&
-                                         ((panelHotkeyModifiers & HotkeyUtil.ModWin) != 0) == win;
-                            if (match)
-                            {
-                                if (panelHotkeyHeld) return (IntPtr)1;
-                                panelHotkeyHeld = true;
-                                if (panelHotkeyNeedsWin)
+                                // 先把 Win 键“按住”不交给系统，等下一个键决定是组合还是单击
+                                if (!winHeldHooked)
                                 {
-                                    panelHotkeyWinUsed = true;
-                                    panelHotkeyWinUsedVk = winLeft ? VkLWin : (winRight ? VkRWin : 0);
+                                    winHeldHooked = true;
+                                    winHeldVk = vk;
+                                    winHeldConsumed = false;
                                 }
-                                BeginInvoke((Action)(() => ShowQuickPanelAt(Cursor.Position)));
                                 return (IntPtr)1;
                             }
+
+                            if (winHeldHooked)
+                            {
+                                if ((uint)vk == panelHotkeyVk && PanelHotkeyModifiersMatch(true))
+                                {
+                                    // 命中面板快捷键（如 Win+1）：吞掉这个键，系统从未收到 Win 或 1，不会切任务栏、不会弹开始菜单，也不会卡住 Win 键
+                                    if (!winHeldConsumed && Enabled)
+                                    {
+                                        winHeldConsumed = true;
+                                        swallowHotkeyUp = true;
+                                        BeginInvoke((Action)(() => ShowQuickPanelAt(Cursor.Position)));
+                                    }
+                                    return (IntPtr)1;
+                                }
+
+                                // 不是面板快捷键：把刚才扣下的 Win 键补发给系统，再把当前这个键也补发一份，Win+W、Win+D 等组合原样生效
+                                int winVk = winHeldVk;
+                                winHeldHooked = false;
+                                winHeldVk = 0;
+                                winHeldConsumed = false;
+                                InjectKey(winVk, false);
+                                InjectKey(vk, false);
+                                return (IntPtr)1;
+                            }
+
+                            if ((uint)vk == panelHotkeyVk && Enabled && PanelHotkeyModifiersMatch(false))
+                            {
+                                // 不依赖 Win 的组合键被占用时也走钩子
+                                if (!swallowHotkeyUp)
+                                {
+                                    swallowHotkeyUp = true;
+                                    BeginInvoke((Action)(() => ShowQuickPanelAt(Cursor.Position)));
+                                }
+                                return (IntPtr)1;
+                            }
+                            return Native.CallNextHookEx(hook, nCode, wParam, lParam);
+                        }
+
+                        // 按键抬起
+                        if (isWinKey)
+                        {
+                            if (winHeldHooked && vk == winHeldVk)
+                            {
+                                bool consumed = winHeldConsumed;
+                                winHeldHooked = false;
+                                winHeldVk = 0;
+                                winHeldConsumed = false;
+                                if (!consumed)
+                                {
+                                    // 单独按了一下 Win 键：补发一次 Win 按下+抬起，开始菜单照常弹出
+                                    InjectKey(vk, false);
+                                    InjectKey(vk, true);
+                                }
+                                return (IntPtr)1;
+                            }
+                            return Native.CallNextHookEx(hook, nCode, wParam, lParam);
+                        }
+                        if ((uint)vk == panelHotkeyVk && swallowHotkeyUp)
+                        {
+                            swallowHotkeyUp = false;
+                            return (IntPtr)1;
                         }
                     }
                 }
@@ -5363,7 +5894,7 @@ namespace WindowLayoutLauncher
             catch
             {
             }
-            return Native.CallNextHookEx(panelKeyboardHookHandle, nCode, wParam, lParam);
+            return Native.CallNextHookEx(hook, nCode, wParam, lParam);
         }
 
         private void UpdateQuickPanelMenuLabels(QuickPanelConfig config)
@@ -5441,9 +5972,14 @@ namespace WindowLayoutLauncher
                 }));
             };
             quickPanel = panel;
+            mousePanelOpen = true;
             panel.FormClosed += (s, e) =>
             {
-                if (ReferenceEquals(quickPanel, panel)) quickPanel = null;
+                if (ReferenceEquals(quickPanel, panel))
+                {
+                    quickPanel = null;
+                    mousePanelOpen = false;
+                }
             };
             panel.Show();
             Native.ForceForeground(panel.Handle);
@@ -5453,7 +5989,7 @@ namespace WindowLayoutLauncher
             }
         }
 
-        /// <summary>按配置安装或卸载全局低级鼠标钩子（Ctrl/鼠标中键/鼠标右键，以及长按中键/右键触发面板）。</summary>
+        /// <summary>按配置更新鼠标触发（仅 Ctrl+鼠标按键、长按鼠标按键）；低级鼠标钩子运行在独立线程，避免界面繁忙时被系统移除。</summary>
         private void UpdateQuickPanelMouseHook(QuickPanelConfig config)
         {
             var mouse = QuickPanelTrigger.NormalizeMouse(config == null ? null : config.MouseTrigger) ?? QuickPanelTrigger.MouseNone;
@@ -5462,157 +5998,338 @@ namespace WindowLayoutLauncher
                 UninstallQuickPanelMouseHook();
                 return;
             }
-            CancelMouseHold();
             mouseHookHoldMode = QuickPanelTrigger.IsHoldMouse(mouse);
-            mouseHookButton = mouse == QuickPanelTrigger.MouseRight || mouse == QuickPanelTrigger.MouseCtrlRight ||
-                              mouse == QuickPanelTrigger.MouseHoldRight ? "right" : "middle";
+            mouseHookButton = (mouse == QuickPanelTrigger.MouseCtrlRight || mouse == QuickPanelTrigger.MouseHoldRight) ? "right" : "middle";
             mouseHookNeedCtrl = mouse == QuickPanelTrigger.MouseCtrlMiddle || mouse == QuickPanelTrigger.MouseCtrlRight;
-            if (mouseHookHandle != IntPtr.Zero) return;
+            mouseHookActive = true;
+            CancelMouseHold();
+            if (mouseHookThread != null && mouseHookThread.IsAlive) return;
+            StartMouseHookThread();
+        }
+
+        private void StartMouseHookThread()
+        {
             try
             {
-                if (mouseHookProc == null) mouseHookProc = QuickPanelMouseHookCallback;
-                mouseHookHandle = Native.SetWindowsHookEx(WhMouseLl, mouseHookProc, Native.GetModuleHandle(null), 0);
-                if (mouseHookHandle == IntPtr.Zero)
+                var ready = new ManualResetEvent(false);
+                var thread = new Thread(delegate() { MouseHookThreadProc(ready); });
+                thread.IsBackground = true;
+                thread.Name = "WindowLayoutLauncher Mouse Hook";
+                mouseHookThread = thread;
+                mouseHookThreadId = 0;
+                thread.Start();
+                ready.WaitOne(1500);
+                ready.Close();
+                if (mouseHookThreadId == 0)
                 {
-                    mouseHookError = "SetWindowsHookEx 失败，错误码 " + Marshal.GetLastWin32Error();
+                    mouseHookError = "鼠标钩子线程启动超时";
                 }
             }
             catch (Exception ex)
             {
-                mouseHookHandle = IntPtr.Zero;
                 mouseHookError = ex.Message;
+            }
+        }
+
+        /// <summary>鼠标钩子线程：安装 WH_MOUSE_LL 并泵消息，钩子回调全部在本线程执行，不依赖界面线程是否空闲。</summary>
+        private void MouseHookThreadProc(ManualResetEvent ready)
+        {
+            try
+            {
+                mouseHookThreadId = Native.GetCurrentThreadId();
+                mouseHookProc = QuickPanelMouseHookCallback;
+                mouseHookHandle = Native.SetWindowsHookEx(WhMouseLl, mouseHookProc, Native.GetModuleHandle(null), 0);
+                if (mouseHookHandle == IntPtr.Zero)
+                {
+                    mouseHookError = "SetWindowsHookEx 失败，错误码 " + Marshal.GetLastWin32Error();
+                    ready.Set();
+                    return;
+                }
+                ready.Set();
+                Native.MSG msg;
+                while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    if (msg.message == WmMouseHookStop) break;
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessage(ref msg);
+                }
+            }
+            catch (Exception ex)
+            {
+                mouseHookError = ex.Message;
+                if (ready != null && !ready.SafeWaitHandle.IsClosed)
+                {
+                    try { ready.Set(); } catch { }
+                }
+            }
+            finally
+            {
+                var hook = mouseHookHandle;
+                mouseHookHandle = IntPtr.Zero;
+                if (hook != IntPtr.Zero)
+                {
+                    try { Native.UnhookWindowsHookEx(hook); } catch { }
+                }
+                mouseHookThreadId = 0;
             }
         }
 
         private void UninstallQuickPanelMouseHook()
         {
-            CancelMouseHold();
-            if (mouseHookHandle != IntPtr.Zero)
-            {
-                try { Native.UnhookWindowsHookEx(mouseHookHandle); }
-                catch { }
-                mouseHookHandle = IntPtr.Zero;
-            }
+            mouseHookActive = false;
             mouseHookButton = "";
             mouseHookNeedCtrl = false;
             mouseHookHoldMode = false;
+            CancelMouseHold();
+            var thread = mouseHookThread;
+            var tid = mouseHookThreadId;
+            mouseHookThread = null;
+            if (thread != null && thread.IsAlive)
+            {
+                if (tid != 0)
+                {
+                    try { Native.PostThreadMessage(tid, WmMouseHookStop, IntPtr.Zero, IntPtr.Zero); } catch { }
+                }
+                try { thread.Join(800); } catch { }
+            }
+            mouseHookHandle = IntPtr.Zero;
         }
 
         private void EnsureMouseHoldTimer()
         {
             if (mouseHoldTimer != null) return;
-            mouseHoldTimer = new System.Windows.Forms.Timer { Interval = MouseHoldMilliseconds };
-            mouseHoldTimer.Tick += MouseHoldTimerTick;
+            mouseHoldTimer = new System.Threading.Timer(MouseHoldTimerCallback, null, Timeout.Infinite, Timeout.Infinite);
         }
 
         private void CancelMouseHold()
         {
-            mouseHoldPending = false;
-            mouseHoldTriggered = false;
-            mouseHoldButton = "";
-            if (mouseHoldTimer != null) mouseHoldTimer.Stop();
+            lock (mouseHoldLock)
+            {
+                mouseHoldPending = false;
+                mouseHoldTriggered = false;
+                mouseHoldButton = "";
+                if (mouseHoldTimer != null)
+                {
+                    try { mouseHoldTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+                }
+            }
         }
 
-        private void MouseHoldTimerTick(object sender, EventArgs e)
+        private const uint MouseEventRightDown = 0x0008;
+        private const uint MouseEventRightUp = 0x0010;
+        private const uint MouseEventMiddleDown = 0x0020;
+        private const uint MouseEventMiddleUp = 0x0040;
+
+        /// <summary>补发一次真实的鼠标按键（按下或抬起 / 或完整点击）。钩子看到注入标记会直接放行。</summary>
+        private static void InjectMouseButton(string button, bool down, bool up, bool isClick)
         {
-            if (mouseHoldTimer != null) mouseHoldTimer.Stop();
-            if (!mouseHoldPending || mouseHoldTriggered) return;
-            var button = mouseHoldButton;
-            int vk = button == "right" ? VkRButton : VkMButton;
-            if (button.Length == 0 || (Native.GetAsyncKeyState(vk) & 0x8000) == 0)
+            uint downFlag = button == "right" ? MouseEventRightDown : MouseEventMiddleDown;
+            uint upFlag = button == "right" ? MouseEventRightUp : MouseEventMiddleUp;
+            if (isClick)
             {
-                CancelMouseHold();
+                Native.mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+                Native.mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            }
+            else if (down)
+            {
+                Native.mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+            }
+            else if (up)
+            {
+                Native.mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            }
+        }
+
+        /// <summary>长按计时到点（线程池线程）：确认按键仍按住、未移动、面板未打开后才弹出面板。</summary>
+        private void MouseHoldTimerCallback(object state)
+        {
+            Point point = Point.Empty;
+            string injectClick = null;
+            string injectDown = null;
+            bool fire = false;
+            lock (mouseHoldLock)
+            {
+                if (!mouseHoldPending || mouseHoldTriggered) return;
+                string button = mouseHoldButton;
+                if (!mouseHookActive || button.Length == 0)
+                {
+                    mouseHoldPending = false;
+                    mouseHoldButton = "";
+                    return;
+                }
+                bool stationary = true;
+                Native.POINT cur;
+                if (Native.GetCursorPos(out cur))
+                {
+                    if (Math.Abs(cur.X - mouseHoldStart.X) > MouseHoldMoveTolerance ||
+                        Math.Abs(cur.Y - mouseHoldStart.Y) > MouseHoldMoveTolerance)
+                    {
+                        stationary = false;
+                    }
+                }
+                if (!stationary)
+                {
+                    // 已经移动：属于拖拽，补发按下事件让拖拽继续
+                    mouseHoldPending = false;
+                    mouseHoldButton = "";
+                    injectDown = button;
+                }
+                else if (!mouseTriggerAllowed || mousePanelOpen)
+                {
+                    // 不满足触发条件：补发一次普通点击，不能让用户白点
+                    mouseHoldPending = false;
+                    mouseHoldButton = "";
+                    injectClick = button;
+                }
+                else
+                {
+                    mouseHoldPending = false;
+                    mouseHoldTriggered = true;
+                    point = mouseHoldStart;
+                    fire = true;
+                }
+            }
+            if (injectClick != null)
+            {
+                InjectMouseButton(injectClick, false, false, true);
                 return;
             }
-            var current = Cursor.Position;
-            if (Math.Abs(current.X - mouseHoldStart.X) > MouseHoldMoveTolerance ||
-                Math.Abs(current.Y - mouseHoldStart.Y) > MouseHoldMoveTolerance)
+            if (injectDown != null)
             {
-                CancelMouseHold();
+                InjectMouseButton(injectDown, true, false, false);
                 return;
             }
-            if (!Enabled)
+            if (fire) ShowQuickPanelFromHook(point);
+        }
+
+        private void ShowQuickPanelFromHook(Point screenPoint)
+        {
+            try
             {
-                CancelMouseHold();
-                return;
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((Action)(() => ShowQuickPanelAt(screenPoint)));
             }
-            bool panelVisible = quickPanel != null && !quickPanel.IsDisposed && quickPanel.Visible;
-            if (panelVisible)
+            catch
             {
-                CancelMouseHold();
-                return;
             }
-            mouseHoldPending = false;
-            mouseHoldTriggered = true;
-            ShowQuickPanelAt(mouseHoldStart);
         }
 
         private IntPtr QuickPanelMouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            IntPtr hook = mouseHookHandle;
             try
             {
-                if (nCode >= 0 && mouseHookHandle != IntPtr.Zero)
+                if (nCode >= 0 && mouseHookActive)
                 {
-                    int message = wParam.ToInt32();
-                    bool isDown = (mouseHookButton == "middle" && message == WmMButtonDown) ||
-                                  (mouseHookButton == "right" && message == WmRButtonDown);
-                    bool isUp = (mouseHookButton == "middle" && message == WmMButtonUp) ||
-                                (mouseHookButton == "right" && message == WmRButtonUp);
-
-                    if (mouseHookHoldMode)
+                    var info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                    // 钩子自己补发的鼠标事件直接放行，避免递归
+                    if ((info.flags & 0x01) == 0)
                     {
-                        // 长按模式：按下和抬起默认放行，短按完全保持系统原有行为；
-                        // 只有按住达到阈值且未移动时才弹出面板。
-                        if (isDown)
-                        {
-                            if (!mouseHoldPending && !mouseHoldTriggered && Enabled)
-                            {
-                                bool ctrlDown = (Native.GetAsyncKeyState(VkControl) & 0x8000) != 0;
-                                bool panelVisible = quickPanel != null && !quickPanel.IsDisposed && quickPanel.Visible;
-                                if (ctrlDown == mouseHookNeedCtrl && !panelVisible)
-                                {
-                                    var info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                                    mouseHoldStart = new Point(info.pt.X, info.pt.Y);
-                                    mouseHoldButton = mouseHookButton;
-                                    mouseHoldPending = true;
-                                    mouseHoldTriggered = false;
-                                    EnsureMouseHoldTimer();
-                                    mouseHoldTimer.Stop();
-                                    mouseHoldTimer.Start();
-                                }
-                            }
-                        }
-                        else if (message == WmMouseMove)
-                        {
-                            if (mouseHoldPending && !mouseHoldTriggered)
-                            {
-                                var info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                                if (Math.Abs(info.pt.X - mouseHoldStart.X) > MouseHoldMoveTolerance ||
-                                    Math.Abs(info.pt.Y - mouseHoldStart.Y) > MouseHoldMoveTolerance)
-                                {
-                                    CancelMouseHold();
-                                }
-                            }
-                        }
-                        else if (isUp)
-                        {
-                            bool consumed = mouseHoldTriggered && mouseHoldButton == mouseHookButton;
-                            CancelMouseHold();
-                            // 长按右键触发后吞掉抬起事件，避免同时弹出系统右键菜单；中键抬起放行让浏览器退出自动滚动。
-                            if (consumed && mouseHookButton == "right") return (IntPtr)1;
-                        }
-                    }
-                    else if (isDown)
-                    {
+                        int message = wParam.ToInt32();
+                        string button = mouseHookButton;
+                        bool isDown = (button == "middle" && message == WmMButtonDown) ||
+                                      (button == "right" && message == WmRButtonDown);
+                        bool isUp = (button == "middle" && message == WmMButtonUp) ||
+                                    (button == "right" && message == WmRButtonUp);
                         bool ctrlDown = (Native.GetAsyncKeyState(VkControl) & 0x8000) != 0;
-                        bool panelVisible = quickPanel != null && !quickPanel.IsDisposed && quickPanel.Visible;
-                        if (ctrlDown == mouseHookNeedCtrl && !panelVisible && Enabled)
+
+                        if (mouseHookHoldMode)
                         {
-                            var info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                            var point = new Point(info.pt.X, info.pt.Y);
-                            BeginInvoke((Action)(() => ShowQuickPanelAt(point)));
-                            // 拦截这一次按键，避免同时触发系统右键菜单/中键行为
-                            return (IntPtr)1;
+                            if (isDown && button.Length > 0)
+                            {
+                                if (ctrlDown == mouseHookNeedCtrl && mouseTriggerAllowed && !mousePanelOpen)
+                                {
+                                    bool start = false;
+                                    lock (mouseHoldLock)
+                                    {
+                                        if (!mouseHoldPending && !mouseHoldTriggered)
+                                        {
+                                            mouseHoldStart = new Point(info.pt.X, info.pt.Y);
+                                            mouseHoldButton = button;
+                                            mouseHoldPending = true;
+                                            mouseHoldTriggered = false;
+                                            start = true;
+                                        }
+                                    }
+                                    if (start)
+                                    {
+                                        EnsureMouseHoldTimer();
+                                        try { mouseHoldTimer.Change(MouseHoldMilliseconds, Timeout.Infinite); } catch { }
+                                        // 先吞掉按下事件：系统不知道键被按下，释放时就不会留下“按键卡住”的状态
+                                        return (IntPtr)1;
+                                    }
+                                }
+                            }
+                            else if (message == WmMouseMove)
+                            {
+                                bool replayDrag = false;
+                                string dragButton = "";
+                                lock (mouseHoldLock)
+                                {
+                                    if (mouseHoldPending && !mouseHoldTriggered)
+                                    {
+                                        if (Math.Abs(info.pt.X - mouseHoldStart.X) > MouseHoldMoveTolerance ||
+                                            Math.Abs(info.pt.Y - mouseHoldStart.Y) > MouseHoldMoveTolerance)
+                                        {
+                                            // 按住后移动了：说明是在拖拽，不是长按；补发按下事件，后续移动/抬起照常生效
+                                            dragButton = mouseHoldButton;
+                                            mouseHoldPending = false;
+                                            mouseHoldButton = "";
+                                            if (mouseHoldTimer != null)
+                                            {
+                                                try { mouseHoldTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+                                            }
+                                            replayDrag = dragButton.Length > 0;
+                                        }
+                                    }
+                                }
+                                if (replayDrag) InjectMouseButton(dragButton, true, false, false);
+                            }
+                            else if (isUp && button.Length > 0)
+                            {
+                                bool consumedTriggered = false;
+                                bool consumedPending = false;
+                                lock (mouseHoldLock)
+                                {
+                                    if (mouseHoldTriggered && mouseHoldButton == button)
+                                    {
+                                        consumedTriggered = true;
+                                        mouseHoldTriggered = false;
+                                        mouseHoldButton = "";
+                                    }
+                                    else if (mouseHoldPending && mouseHoldButton == button)
+                                    {
+                                        consumedPending = true;
+                                        mouseHoldPending = false;
+                                        mouseHoldButton = "";
+                                    }
+                                    if (mouseHoldTimer != null)
+                                    {
+                                        try { mouseHoldTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+                                    }
+                                }
+                                if (consumedTriggered)
+                                {
+                                    // 长按已触发：抬起事件也吞掉，系统从未收到按下，状态保持干净
+                                    return (IntPtr)1;
+                                }
+                                if (consumedPending)
+                                {
+                                    // 短按（没到长按时间）：补发一次普通点击，右键菜单 / 中键行为照常
+                                    InjectMouseButton(button, false, false, true);
+                                    return (IntPtr)1;
+                                }
+                            }
+                        }
+                        else if (isDown && button.Length > 0)
+                        {
+                            // Ctrl + 鼠标按键：按下立即弹出，并拦截这次按下，避免触发系统右键菜单/中键行为
+                            if (ctrlDown && mouseHookNeedCtrl && mouseTriggerAllowed && !mousePanelOpen)
+                            {
+                                var point = new Point(info.pt.X, info.pt.Y);
+                                ShowQuickPanelFromHook(point);
+                                return (IntPtr)1;
+                            }
                         }
                     }
                 }
@@ -5620,7 +6337,7 @@ namespace WindowLayoutLauncher
             catch
             {
             }
-            return Native.CallNextHookEx(mouseHookHandle, nCode, wParam, lParam);
+            return Native.CallNextHookEx(hook, nCode, wParam, lParam);
         }
 
         private void RestoreByHotkey(string layoutName)
@@ -5801,7 +6518,7 @@ namespace WindowLayoutLauncher
                 UninstallQuickPanelMouseHook();
                 if (mouseHoldTimer != null)
                 {
-                    mouseHoldTimer.Stop();
+                    try { mouseHoldTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
                     mouseHoldTimer.Dispose();
                     mouseHoldTimer = null;
                 }
@@ -5818,6 +6535,12 @@ namespace WindowLayoutLauncher
                 }
             }
             base.Dispose(disposing);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            mouseTriggerAllowed = Enabled;
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -5910,6 +6633,11 @@ namespace WindowLayoutLauncher
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
+            int clickedCard = listBox.IndexFromPoint(e.Location);
+            if (clickedCard >= 0 && clickedCard < listBox.Items.Count && listBox.SelectedIndex != clickedCard)
+            {
+                listBox.SelectedIndex = clickedCard;
+            }
             int index = HitTestStartIcon(e.Location);
             if (index < 0)
             {
@@ -5950,18 +6678,12 @@ namespace WindowLayoutLauncher
             RestoreSelected();
         }
 
-        private void DrawLayoutItem(object sender, DrawItemEventArgs e)
+        private void DrawLayoutCard(Graphics g, int index, Rectangle bounds, bool selected)
         {
-            if (e.Index < 0) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var back = new SolidBrush(listBox.BackColor))
-            {
-                e.Graphics.FillRectangle(back, e.Bounds);
-            }
-
-            var item = listBox.Items[e.Index] as LayoutSummary;
-            var rect = GetCardRect(e.Bounds);
-            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            if (index < 0 || index >= listBox.Items.Count) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var item = listBox.Items[index];
+            var rect = GetCardRect(bounds);
             if (selected)
             {
                 // 选中态：蓝色外发光 + 更深的投影，让当前卡片明显“浮”起来
@@ -5971,7 +6693,7 @@ namespace WindowLayoutLauncher
                     using (var glowPath = UiTheme.RoundedRect(glowRect, 15))
                     using (var glow = new SolidBrush(Color.FromArgb(i == 2 ? 30 : 58, UiTheme.Blue)))
                     {
-                        e.Graphics.FillPath(glow, glowPath);
+                        g.FillPath(glow, glowPath);
                     }
                 }
             }
@@ -5987,11 +6709,11 @@ namespace WindowLayoutLauncher
             {
                 if (selected)
                 {
-                    e.Graphics.FillPath(light, lightPath);
-                    e.Graphics.FillPath(shadow, darkPath);
+                    g.FillPath(light, lightPath);
+                    g.FillPath(shadow, darkPath);
                 }
-                e.Graphics.FillPath(fillBrush, path);
-                e.Graphics.DrawPath(border, path);
+                g.FillPath(fillBrush, path);
+                g.DrawPath(border, path);
             }
 
             if (selected)
@@ -6001,12 +6723,12 @@ namespace WindowLayoutLauncher
                 using (var accentPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 7, rect.Top + 12, 5, rect.Height - 24), 2))
                 using (var accentGlowPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 5, rect.Top + 10, 9, rect.Height - 20), 4))
                 {
-                    e.Graphics.FillPath(accentGlow, accentGlowPath);
-                    e.Graphics.FillPath(accent, accentPath);
+                    g.FillPath(accentGlow, accentGlowPath);
+                    g.FillPath(accent, accentPath);
                 }
             }
 
-            var name = item == null ? listBox.Items[e.Index].ToString() : item.Name;
+            var name = item == null ? listBox.Items[index].ToString() : item.Name;
             var browserPages = item == null || item.Quick || item.Items == null
                 ? 0
                 : item.Items.Where(x => string.Equals(x.Kind, "browser", StringComparison.OrdinalIgnoreCase)).Sum(x => Math.Max(1, x.UrlList.Count));
@@ -6019,19 +6741,19 @@ namespace WindowLayoutLauncher
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
             int textLeft = rect.Left + (selected ? 24 : 14);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
-            var iconRect = ComputeStartIconRect(e.Bounds);
+            var iconRect = ComputeStartIconRect(bounds);
             int nameWidth = Math.Max(40, iconRect.Left - 10 - textLeft);
             int textWidth = nameWidth;
-            TextRenderer.DrawText(e.Graphics, name, listNameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(e.Graphics, "开始" + mode, listMetaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(e.Graphics, meta, listMetaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, name, listNameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, "开始" + mode, listMetaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, meta, listMetaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             if (previewWidth > 0 && item != null)
             {
-                DrawLayoutPreview(e.Graphics, item, new Rectangle(rect.Right - previewWidth - 12, rect.Top + 13, previewWidth, rect.Height - 26));
+                DrawLayoutPreview(g, item, new Rectangle(rect.Right - previewWidth - 12, rect.Top + 13, previewWidth, rect.Height - 26));
             }
             if (item != null)
             {
-                DrawStartIcon(e.Graphics, iconRect, e.Index == hoverIconIndex, e.Index == pressedIconIndex);
+                DrawStartIcon(g, iconRect, index == hoverIconIndex, index == pressedIconIndex);
             }
         }
 
@@ -6164,6 +6886,7 @@ namespace WindowLayoutLauncher
             {
                 listBox.Items.Add(layout);
             }
+            listBox.RefreshItems();
 
             if (listBox.Items.Count > 0)
             {
@@ -7910,25 +8633,20 @@ namespace WindowLayoutLauncher
     public delegate void LayoutChosenHandler(object sender, LayoutSummary layout);
 
     /// <summary>快捷布局面板：在鼠标附近弹出的小窗口，每行一个已保存布局，点击或回车立即切换。</summary>
+    /// <summary>鼠标处的快捷布局面板：白底黑字、每行一个布局，点击或回车立即恢复。</summary>
     public class QuickPanelForm : Form
     {
-        private const int PanelWidth = 408;
-        private const int HeaderHeight = 52;
-        private const int RowHeight = 56;
-        private const int RowGap = 4;
-        private const int RowStride = RowHeight + RowGap;
-        private const int FooterHeight = 34;
-        private const int SidePad = 10;
-        private const int MaxVisibleRows = 7;
+        private const int PanelWidth = 300;
+        private const int RowHeight = 34;
+        private const int TopPad = 6;
+        private const int BottomPad = 6;
+        private const int MaxVisibleRows = 10;
 
-        private static readonly Color PanelTop = Color.FromArgb(250, 252, 255);
-        private static readonly Color PanelBottom = Color.FromArgb(230, 238, 247);
-        private static readonly Color RowNormal = Color.FromArgb(255, 255, 255);
-        private static readonly Color RowHover = Color.FromArgb(238, 244, 252);
-        private static readonly Color RowSelectedTop = Color.FromArgb(233, 243, 255);
-        private static readonly Color RowSelectedBottom = Color.FromArgb(211, 228, 252);
-        private static readonly Color RowBorder = Color.FromArgb(221, 231, 242);
-        private static readonly Color RowHoverBorder = Color.FromArgb(188, 208, 232);
+        private static readonly Color PanelBack = Color.White;
+        private static readonly Color TextColor = Color.FromArgb(20, 20, 20);
+        private static readonly Color HotkeyColor = Color.FromArgb(110, 110, 110);
+        private static readonly Color RowHover = Color.FromArgb(238, 238, 238);
+        private static readonly Color BorderColor = Color.FromArgb(208, 208, 208);
 
         private readonly List<LayoutSummary> layouts;
         private readonly int viewportHeight;
@@ -7937,12 +8655,8 @@ namespace WindowLayoutLauncher
         private int selectedIndex;
         private int scrollTop;
         private bool closing;
-        private Font titleFont;
         private Font nameFont;
-        private Font metaFont;
-        private Font badgeFont;
         private Font hotkeyFont;
-        private Font footerFont;
 
         public event LayoutChosenHandler LayoutChosen;
 
@@ -7957,37 +8671,34 @@ namespace WindowLayoutLauncher
             TopMost = true;
             KeyPreview = true;
             DoubleBuffered = true;
-            Font = new Font("Microsoft YaHei UI", 9F);
-            BackColor = PanelTop;
+            Font = new Font("Microsoft YaHei UI", 9.5F);
+            BackColor = PanelBack;
+            ForeColor = TextColor;
             Text = "切换布局";
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            titleFont = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold);
-            nameFont = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
-            metaFont = new Font("Microsoft YaHei UI", 8.5F);
-            badgeFont = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold);
-            hotkeyFont = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold);
-            footerFont = new Font("Microsoft YaHei UI", 8.5F);
+            nameFont = new Font("Microsoft YaHei UI", 9.5F);
+            hotkeyFont = new Font("Microsoft YaHei UI", 9F);
 
-            bool empty = this.layouts.Count == 0;
-            visibleRows = empty ? 1 : Math.Max(1, Math.Min(MaxVisibleRows, this.layouts.Count));
-            needsScrollbar = !empty && this.layouts.Count > visibleRows;
-            viewportHeight = empty ? 74 : visibleRows * RowStride - RowGap;
-            int height = HeaderHeight + viewportHeight + 8 + FooterHeight;
+            int count = this.layouts.Count;
+            visibleRows = count == 0 ? 1 : Math.Max(1, Math.Min(MaxVisibleRows, count));
+            needsScrollbar = count > visibleRows;
+            viewportHeight = count == 0 ? RowHeight + 4 : visibleRows * RowHeight;
+            int height = TopPad + viewportHeight + BottomPad;
             ClientSize = new Size(PanelWidth, height);
-            selectedIndex = empty ? -1 : 0;
+            selectedIndex = count == 0 ? -1 : 0;
 
-            using (var path = UiTheme.RoundedRect(new Rectangle(0, 0, Width, Height), 12))
+            using (var path = UiTheme.RoundedRect(new Rectangle(0, 0, Width, Height), 8))
             {
                 Region = new Region(path);
             }
 
             var area = Screen.FromPoint(screenPoint).WorkingArea;
-            int x = screenPoint.X + 8;
-            int y = screenPoint.Y + 10;
-            if (x + Width > area.Right - 4) x = screenPoint.X - Width - 8;
-            if (y + Height > area.Bottom - 4) y = screenPoint.Y - Height - 10;
+            int x = screenPoint.X + 6;
+            int y = screenPoint.Y + 8;
+            if (x + Width > area.Right - 4) x = screenPoint.X - Width - 6;
+            if (y + Height > area.Bottom - 4) y = screenPoint.Y - Height - 8;
             x = Math.Max(area.Left + 4, Math.Min(x, area.Right - Width - 4));
             y = Math.Max(area.Top + 4, Math.Min(y, area.Bottom - Height - 4));
             Location = new Point(x, y);
@@ -8053,12 +8764,8 @@ namespace WindowLayoutLauncher
         {
             if (disposing)
             {
-                if (titleFont != null) titleFont.Dispose();
                 if (nameFont != null) nameFont.Dispose();
-                if (metaFont != null) metaFont.Dispose();
-                if (badgeFont != null) badgeFont.Dispose();
                 if (hotkeyFont != null) hotkeyFont.Dispose();
-                if (footerFont != null) footerFont.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -8151,23 +8858,16 @@ namespace WindowLayoutLauncher
 
         private Rectangle GetRowRect(int index)
         {
-            int rightExtra = needsScrollbar ? 8 : 0;
-            int y = HeaderHeight + (index - scrollTop) * RowStride;
-            return new Rectangle(SidePad, y, Width - SidePad * 2 - rightExtra, RowHeight);
+            return new Rectangle(0, TopPad + (index - scrollTop) * RowHeight, Width, RowHeight);
         }
 
         private int RowIndexAt(Point location)
         {
             if (layouts.Count == 0) return -1;
-            if (location.Y < HeaderHeight || location.Y >= HeaderHeight + viewportHeight) return -1;
-            int rel = location.Y - HeaderHeight;
-            int slot = rel / RowStride;
-            int offset = rel % RowStride;
-            if (offset >= RowHeight) return -1;
+            if (location.Y < TopPad || location.Y >= TopPad + viewportHeight) return -1;
+            int slot = (location.Y - TopPad) / RowHeight;
             int index = scrollTop + slot;
             if (index < scrollTop || index >= Math.Min(layouts.Count, scrollTop + visibleRows)) return -1;
-            var rect = GetRowRect(index);
-            if (location.X < rect.Left || location.X > rect.Right) return -1;
             return index;
         }
 
@@ -8183,77 +8883,46 @@ namespace WindowLayoutLauncher
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e);
             var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-
-            var bounds = new Rectangle(0, 0, Width, Height);
-            using (var background = new LinearGradientBrush(bounds, PanelTop, PanelBottom, 90F))
+            g.Clear(PanelBack);
+            if (layouts.Count == 0)
             {
-                g.FillRectangle(background, bounds);
+                var emptyRect = new Rectangle(0, TopPad, Width, RowHeight);
+                TextRenderer.DrawText(g, "还没有保存的布局", nameFont, emptyRect, Color.FromArgb(140, 140, 140),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
-
-            DrawHeader(g);
-            if (layouts.Count == 0) DrawEmpty(g);
-            else DrawRows(g);
-            DrawFooter(g);
-
-            using (var border = new Pen(Color.FromArgb(160, 178, 198), 1F))
-            using (var path = UiTheme.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), 12))
+            else
             {
-                g.DrawPath(border, path);
+                int last = Math.Min(layouts.Count, scrollTop + visibleRows);
+                for (int i = scrollTop; i < last; i++)
+                {
+                    DrawRow(g, i, GetRowRect(i));
+                }
+                if (needsScrollbar)
+                {
+                    int trackTop = TopPad + 2;
+                    int trackHeight = viewportHeight - 4;
+                    using (var track = new SolidBrush(Color.FromArgb(40, 0, 0, 0)))
+                    {
+                        g.FillRectangle(track, Width - 5, trackTop, 2, trackHeight);
+                    }
+                    float ratio = (float)visibleRows / layouts.Count;
+                    int thumbHeight = Math.Max(18, (int)Math.Round(trackHeight * ratio));
+                    int maxScroll = Math.Max(1, layouts.Count - visibleRows);
+                    int thumbY = trackTop + (int)Math.Round((trackHeight - thumbHeight) * (float)scrollTop / maxScroll);
+                    using (var thumb = new SolidBrush(Color.FromArgb(130, 0, 0, 0)))
+                    {
+                        g.FillRectangle(thumb, Width - 5, thumbY, 2, thumbHeight);
+                    }
+                }
             }
-        }
-
-        private void DrawHeader(Graphics g)
-        {
-            using (var accent = new SolidBrush(UiTheme.Blue))
+            // 外边框
+            using (var pen = new Pen(BorderColor, 1F))
+            using (var path = UiTheme.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), 8))
             {
-                g.FillRectangle(accent, 16, 17, 4, 17);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawPath(pen, path);
             }
-            var titleRect = new Rectangle(28, 13, 220, 25);
-            TextRenderer.DrawText(g, "切换布局", titleFont, titleRect, UiTheme.Ink,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-
-            string countText = layouts.Count == 0 ? "暂无布局" : "共 " + layouts.Count + " 个布局";
-            var countRect = new Rectangle(Width - 190, 14, 174, 23);
-            TextRenderer.DrawText(g, countText, metaFont, countRect, UiTheme.Muted,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-
-            using (var line = new Pen(Color.FromArgb(212, 224, 236), 1F))
-            {
-                g.DrawLine(line, 14, HeaderHeight - 6, Width - 14, HeaderHeight - 6);
-            }
-        }
-
-        private void DrawEmpty(Graphics g)
-        {
-            var area = new Rectangle(SidePad, HeaderHeight, Width - SidePad * 2, viewportHeight);
-            using (var path = UiTheme.RoundedRect(area, 9))
-            using (var fill = new SolidBrush(Color.FromArgb(248, 251, 254)))
-            using (var border = new Pen(RowBorder, 1F))
-            {
-                g.FillPath(fill, path);
-                g.DrawPath(border, path);
-            }
-            var titleRect = new Rectangle(area.X + 12, area.Y + 12, area.Width - 24, 24);
-            TextRenderer.DrawText(g, "还没有保存的布局", nameFont, titleRect, UiTheme.Ink,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            var hintRect = new Rectangle(area.X + 12, area.Y + 38, area.Width - 24, 22);
-            TextRenderer.DrawText(g, "先在主窗口保存一个布局，这里就会按行列出", metaFont, hintRect, UiTheme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        }
-
-        private void DrawRows(Graphics g)
-        {
-            int last = Math.Min(layouts.Count, scrollTop + visibleRows);
-            for (int i = scrollTop; i < last; i++)
-            {
-                DrawRow(g, i, GetRowRect(i));
-            }
-            if (needsScrollbar) DrawScrollbar(g);
         }
 
         private void DrawRow(Graphics g, int index, Rectangle rect)
@@ -8261,141 +8930,30 @@ namespace WindowLayoutLauncher
             var layout = layouts[index];
             bool selected = index == selectedIndex;
 
-            using (var path = UiTheme.RoundedRect(rect, 9))
-            {
-                if (selected)
-                {
-                    using (var fill = new LinearGradientBrush(rect, RowSelectedTop, RowSelectedBottom, 90F))
-                    {
-                        g.FillPath(fill, path);
-                    }
-                    using (var border = new Pen(UiTheme.Blue, 1.4F))
-                    {
-                        g.DrawPath(border, path);
-                    }
-                }
-                else
-                {
-                    using (var fill = new SolidBrush(RowNormal))
-                    using (var border = new Pen(RowBorder, 1F))
-                    {
-                        g.FillPath(fill, path);
-                        g.DrawPath(border, path);
-                    }
-                }
-            }
-
             if (selected)
             {
-                using (var accent = new SolidBrush(UiTheme.BlueDark))
-                using (var accentPath = UiTheme.RoundedRect(new Rectangle(rect.X + 4, rect.Y + 12, 3, rect.Height - 24), 1))
+                using (var fill = new SolidBrush(RowHover))
+                using (var path = UiTheme.RoundedRect(new Rectangle(rect.X + 4, rect.Y + 1, rect.Width - 8, rect.Height - 2), 5))
                 {
-                    g.FillPath(accent, accentPath);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.FillPath(fill, path);
                 }
             }
 
-            int badgeSize = 36;
-            var badgeRect = new Rectangle(rect.X + 15, rect.Y + (rect.Height - badgeSize) / 2, badgeSize, badgeSize);
-            Color badgeTop = layout.Quick ? Color.FromArgb(226, 154, 18) : Color.FromArgb(38, 108, 232);
-            Color badgeBottom = layout.Quick ? Color.FromArgb(246, 196, 86) : Color.FromArgb(84, 170, 244);
-            using (var badgePath = UiTheme.RoundedRect(badgeRect, 10))
-            using (var badgeBrush = new LinearGradientBrush(badgeRect, badgeTop, badgeBottom, 55F))
-            {
-                g.FillPath(badgeBrush, badgePath);
-            }
-            string initial = "布";
-            var trimmedName = (layout.Name ?? "").Trim();
-            if (trimmedName.Length > 0) initial = trimmedName.Substring(0, 1).ToUpperInvariant();
-            using (var textBrush = new SolidBrush(Color.White))
-            using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            {
-                g.DrawString(initial, badgeFont, textBrush, badgeRect, format);
-            }
-
-            int rightLimit = rect.Right - 12;
+            string title = string.IsNullOrWhiteSpace(layout.Name) ? "未命名布局" : layout.Name;
             string hotkeyText = string.IsNullOrWhiteSpace(layout.Hotkey) ? "" : HotkeyUtil.Normalize(layout.Hotkey);
-            int pillWidth = 0;
+            int rightPad = needsScrollbar ? 14 : 12;
+            int hotkeyWidth = 0;
             if (hotkeyText.Length > 0)
             {
-                int textWidth = TextRenderer.MeasureText(g, hotkeyText, hotkeyFont, new Size(180, 22), TextFormatFlags.NoPadding).Width;
-                pillWidth = Math.Max(34, textWidth + 14);
+                hotkeyWidth = TextRenderer.MeasureText(g, hotkeyText, hotkeyFont, new Size(200, RowHeight), TextFormatFlags.NoPadding).Width + 10;
+                var hotkeyRect = new Rectangle(rect.Right - rightPad - hotkeyWidth, rect.Y, hotkeyWidth, rect.Height);
+                TextRenderer.DrawText(g, hotkeyText, hotkeyFont, hotkeyRect, HotkeyColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
-
-            int textX = badgeRect.Right + 12;
-            int textRight = rightLimit - (pillWidth > 0 ? pillWidth + 10 : 0);
-            int nameWidth = Math.Max(30, textRight - textX);
-            var nameRect = new Rectangle(textX, rect.Y + 8, nameWidth, 23);
-            TextRenderer.DrawText(g, trimmedName.Length > 0 ? layout.Name : "未命名布局", nameFont, nameRect,
-                selected ? UiTheme.Ink : Color.FromArgb(30, 45, 62),
+            var nameRect = new Rectangle(rect.X + 14, rect.Y, Math.Max(40, rect.Width - 14 - rightPad - hotkeyWidth - 6), rect.Height);
+            TextRenderer.DrawText(g, title, nameFont, nameRect, TextColor,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-            string meta = layout.Count + " 个窗口";
-            if (layout.Quick) meta += " · 快速";
-            string when = FormatSavedAt(layout.SavedAt);
-            if (when.Length > 0) meta += " · " + when;
-            var metaRect = new Rectangle(textX, rect.Y + 31, nameWidth, 18);
-            TextRenderer.DrawText(g, meta, metaFont, metaRect, selected ? Color.FromArgb(68, 96, 130) : UiTheme.Muted,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-            if (pillWidth > 0)
-            {
-                var pillRect = new Rectangle(rightLimit - pillWidth, rect.Y + (rect.Height - 22) / 2, pillWidth, 22);
-                using (var pillPath = UiTheme.RoundedRect(pillRect, 11))
-                using (var pillFill = new SolidBrush(selected ? Color.FromArgb(224, 236, 253) : Color.FromArgb(236, 243, 250)))
-                using (var pillBorder = new Pen(Color.FromArgb(178, 202, 231), 1F))
-                {
-                    g.FillPath(pillFill, pillPath);
-                    g.DrawPath(pillBorder, pillPath);
-                }
-                TextRenderer.DrawText(g, hotkeyText, hotkeyFont, pillRect, Color.FromArgb(40, 92, 176),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            }
-        }
-
-        private void DrawScrollbar(Graphics g)
-        {
-            int trackX = Width - 9;
-            int trackTop = HeaderHeight + 2;
-            int trackHeight = viewportHeight - 4;
-            if (trackHeight <= 0) return;
-            using (var trackPath = UiTheme.RoundedRect(new Rectangle(trackX, trackTop, 4, trackHeight), 2))
-            using (var trackBrush = new SolidBrush(Color.FromArgb(214, 225, 237)))
-            {
-                g.FillPath(trackBrush, trackPath);
-            }
-            float ratio = (float)visibleRows / layouts.Count;
-            int thumbHeight = Math.Max(24, (int)Math.Round(trackHeight * ratio));
-            if (thumbHeight > trackHeight) thumbHeight = trackHeight;
-            int maxScroll = Math.Max(0, layouts.Count - visibleRows);
-            float position = maxScroll == 0 ? 0F : (float)scrollTop / maxScroll;
-            int thumbY = trackTop + (int)Math.Round((trackHeight - thumbHeight) * position);
-            using (var thumbPath = UiTheme.RoundedRect(new Rectangle(trackX, thumbY, 4, thumbHeight), 2))
-            using (var thumbBrush = new SolidBrush(Color.FromArgb(146, 170, 198)))
-            {
-                g.FillPath(thumbBrush, thumbPath);
-            }
-        }
-
-        private void DrawFooter(Graphics g)
-        {
-            int lineY = Height - FooterHeight;
-            using (var line = new Pen(Color.FromArgb(212, 224, 236), 1F))
-            {
-                g.DrawLine(line, 14, lineY, Width - 14, lineY);
-            }
-            string hint = layouts.Count > 0 ? "↑↓ 选择 · Enter 恢复 · Esc 关闭" : "Esc 关闭";
-            var rect = new Rectangle(0, lineY + 1, Width, FooterHeight - 2);
-            TextRenderer.DrawText(g, hint, footerFont, rect, UiTheme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        }
-
-        private static string FormatSavedAt(string value)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return "";
-            DateTime parsed;
-            if (DateTime.TryParse(value, out parsed)) return parsed.ToString("MM-dd HH:mm");
-            var trimmed = value.Trim();
-            return trimmed.Length > 16 ? trimmed.Substring(0, 16) : trimmed;
         }
     }
 
@@ -8530,7 +9088,7 @@ namespace WindowLayoutLauncher
             Controls.Add(mouseCombo);
 
             var mouseHint = new Label();
-            mouseHint.Text = "Ctrl+中键 / Ctrl+右键：按下立即弹出。\r\n长按中键 / 长按右键：按住约 0.4 秒才弹出，短按保持系统原样。\r\n直接“鼠标右键”会接管系统右键菜单。";
+            mouseHint.Text = "Ctrl + 中键 / Ctrl + 右键：按下立即弹出。\r\n长按中键 / 长按右键：按住约 0.4 秒才弹出，\r\n短按保持系统原样。";
             mouseHint.ForeColor = UiTheme.Muted;
             mouseHint.BackColor = Color.Transparent;
             mouseHint.SetBounds(360, 230, 256, 58);
