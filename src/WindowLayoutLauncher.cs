@@ -9102,7 +9102,14 @@ namespace WindowLayoutLauncher
             menu.FormClosed += (s, e) =>
             {
                 var picked = menu.chosen;
-                if (picked != null && picked.Action != null)
+                if (picked == null || picked.Action == null) return;
+                // 菜单项常会打开对话框：延后到菜单完全关闭/释放之后的消息里再执行，避免菜单残留在对话框上方
+                var ownerControl = owner as Control;
+                if (ownerControl != null && ownerControl.IsHandleCreated && !ownerControl.IsDisposed)
+                {
+                    ownerControl.BeginInvoke((Action)(() => picked.Action()));
+                }
+                else
                 {
                     picked.Action();
                 }
@@ -9250,6 +9257,7 @@ namespace WindowLayoutLauncher
             if (entry == null || entry.Kind == PopupMenuEntryKind.Separator || !entry.Enabled) return;
             chosen = entry;
             closing = true;
+            Hide();
             Close();
         }
 
