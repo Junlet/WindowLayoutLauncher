@@ -5697,9 +5697,11 @@ namespace WindowLayoutLauncher
         private void ShowMoreMenu()
         {
             if (moreButton == null) return;
+            // 菜单由本次点击收起时不再重新弹出，实现“再次点击收起”的开关效果
+            if (PopupMenuForm.WasJustDismissed("more", 260)) return;
             var entries = BuildMoreMenuEntries();
             var anchor = moreButton.PointToScreen(new Point(moreButton.Width, moreButton.Height + 4));
-            PopupMenuForm.ShowMenu(this, entries, anchor, true);
+            PopupMenuForm.ShowMenu(this, entries, anchor, true, "more");
         }
 
         /// <summary>“更多”菜单项：全局操作（与单张布局无关）。</summary>
@@ -5724,7 +5726,7 @@ namespace WindowLayoutLauncher
             var selected = SelectedLayout();
             if (selected == null) return;
             var entries = BuildCardMenuEntries(selected);
-            PopupMenuForm.ShowMenu(this, entries, screenPoint, false);
+            PopupMenuForm.ShowMenu(this, entries, screenPoint, false, "card");
         }
 
         /// <summary>按选中的布局构建右键菜单项（开始、覆盖、重命名、网页地址、导出、快捷键、删除）。</summary>
@@ -9003,7 +9005,11 @@ namespace WindowLayoutLauncher
         private readonly Font hintFont;
         private int hoverIndex = -1;
         private bool closing;
+        private bool shownReady;
         private PopupMenuEntry chosen;
+        private string sourceTag = "";
+        private static int lastDismissTick;
+        private static string lastDismissSource = "";
 
         private PopupMenuForm(List<PopupMenuEntry> entries)
         {
@@ -9087,18 +9093,31 @@ namespace WindowLayoutLauncher
         }
 
         /// <summary>弹出菜单并等待选择；关闭后执行选中项的动作。alignRight 为 true 时菜单右边缘对齐锚点。</summary>
-        public static void ShowMenu(IWin32Window owner, List<PopupMenuEntry> entries, Point screenAnchor, bool alignRight)
+        public static void ShowMenu(IWin32Window owner, List<PopupMenuEntry> entries, Point screenAnchor, bool alignRight, string source = null)
         {
             if (entries == null || entries.Count == 0) return;
-            using (var menu = new PopupMenuForm(entries))
+            var menu = new PopupMenuForm(entries);
+            menu.sourceTag = source ?? "";
+            menu.PositionAt(screenAnchor, alignRight);
+            menu.FormClosed += (s, e) =>
             {
-                menu.PositionAt(screenAnchor, alignRight);
-                menu.ShowDialog(owner);
                 var picked = menu.chosen;
                 if (picked != null && picked.Action != null)
                 {
                     picked.Action();
                 }
+            };
+            menu.Show(owner);
+        }
+
+        /// <summary>菜单是否刚因为点击外部（失去焦点）而关闭，用于让触发按钮再次点击时只收起菜单。</summary>
+        public static bool WasJustDismissed(string source, int windowMs)
+        {
+            if (string.IsNullOrEmpty(source) || lastDismissSource != source) return false;
+            unchecked
+            {
+                int elapsed = Environment.TickCount - lastDismissTick;
+                return lastDismissTick != 0 && elapsed >= 0 && elapsed <= windowMs;
             }
         }
 
@@ -9144,14 +9163,17 @@ namespace WindowLayoutLauncher
         {
             base.OnShown(e);
             try { Native.ForceForeground(Handle); } catch { }
+            shownReady = true;
         }
 
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (!closing && !IsDisposed)
+            if (shownReady && !closing && !IsDisposed)
             {
                 closing = true;
+                lastDismissSource = sourceTag;
+                lastDismissTick = Environment.TickCount;
                 Close();
             }
         }
