@@ -2289,7 +2289,7 @@ namespace WindowLayoutLauncher
                 var hiddenMain = FindHiddenMainWindowForProcesses(runningProcesses, used, before, keyword);
                 if (hiddenMain != IntPtr.Zero)
                 {
-                    try { Native.ShowWindowAsync(hiddenMain, 9); } catch { }
+                    ReviveWindowToFront(hiddenMain);
                     for (int i = 0; i < 10; i++)
                     {
                         Thread.Sleep(100);
@@ -2365,7 +2365,7 @@ namespace WindowLayoutLauncher
                 var hidden = FindHiddenMainWindowForProcesses(runningProcesses, used, before, keyword);
                 if (hidden != IntPtr.Zero)
                 {
-                    try { Native.ShowWindowAsync(hidden, 9); } catch { }
+                    ReviveWindowToFront(hidden);
                     return hidden;
                 }
 
@@ -2392,7 +2392,7 @@ namespace WindowLayoutLauncher
                 var hidden = FindHiddenMainWindowForProcesses(latestProcesses, used, before, keyword);
                 if (hidden != IntPtr.Zero)
                 {
-                    try { Native.ShowWindowAsync(hidden, 9); } catch { }
+                    ReviveWindowToFront(hidden);
                     return hidden;
                 }
 
@@ -2451,6 +2451,16 @@ namespace WindowLayoutLauncher
                 return false;
             }, IntPtr.Zero);
             return found;
+        }
+
+        /// <summary>把从托盘 / 后台唤醒的窗口真正带到前台。
+        /// 只调用 ShowWindow 不激活时，窗口会留在当前前台窗口的下面（看起来显示了，鼠标点击却全部落在别的窗口上）。</summary>
+        private static void ReviveWindowToFront(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try { Native.ShowWindowAsync(hwnd, 9); } catch { }
+            try { Native.SetWindowPos(hwnd, Native.HWND_TOP, 0, 0, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_SHOWWINDOW); } catch { }
+            try { Native.ForcePopupForeground(hwnd); } catch { }
         }
 
         /// <summary>找进程被隐藏起来的主窗口（后台 / 托盘运行），恢复时把它重新显示出来。</summary>
@@ -5211,6 +5221,14 @@ namespace WindowLayoutLauncher
 
         [DllImport("user32.dll")]
         public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+        public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_SHOWWINDOW = 0x0040;
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
