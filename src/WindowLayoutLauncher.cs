@@ -4513,6 +4513,10 @@ namespace WindowLayoutLauncher
         private GlassButton openButton;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
+        private ToolTip listTip;
+        private int hoverIconIndex = -1;
+        private int pressedIconIndex = -1;
+        private DateTime suppressIconDoubleClickUntil = DateTime.MinValue;
         private bool allowExit;
         private string pendingTaskMode;
         private DateTime ignoreMinimizeUntilUtc;
@@ -4608,8 +4612,16 @@ namespace WindowLayoutLauncher
             listBox.ItemHeight = 104;
             listBox.IntegralHeight = false;
             listBox.DrawItem += DrawLayoutItem;
-            listBox.DoubleClick += (s, e) => RestoreSelected();
+            listBox.MouseMove += LayoutListMouseMove;
+            listBox.MouseLeave += (s, e) => { SetHoverIcon(-1); listBox.Cursor = Cursors.Default; };
+            listBox.MouseDown += LayoutListMouseDown;
+            listBox.MouseUp += LayoutListMouseUp;
+            listBox.DoubleClick += LayoutListDoubleClick;
             listBox.SelectedIndexChanged += (s, e) => UpdateSelectedLayoutUi();
+            listTip = new ToolTip();
+            listTip.InitialDelay = 350;
+            listTip.ReshowDelay = 150;
+            listTip.SetToolTip(listBox, "点击卡片右侧的蓝色播放图标可直接开始该布局");
             listBox.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
@@ -5063,6 +5075,87 @@ namespace WindowLayoutLauncher
             return group;
         }
 
+        private int HitTestStartIcon(Point location)
+        {
+            int index = listBox.IndexFromPoint(location);
+            if (index < 0 || index >= listBox.Items.Count) return -1;
+            var bounds = listBox.GetItemRectangle(index);
+            return GetStartIconRect(bounds).Contains(location) ? index : -1;
+        }
+
+        private void InvalidateLayoutItem(int index)
+        {
+            if (index < 0 || index >= listBox.Items.Count) return;
+            var bounds = listBox.GetItemRectangle(index);
+            listBox.Invalidate(new Rectangle(bounds.Left, bounds.Top, bounds.Width, bounds.Height));
+        }
+
+        private void SetHoverIcon(int index)
+        {
+            if (hoverIconIndex == index) return;
+            int old = hoverIconIndex;
+            hoverIconIndex = index;
+            InvalidateLayoutItem(old);
+            InvalidateLayoutItem(index);
+            if (listTip != null)
+            {
+                listTip.SetToolTip(listBox, index >= 0
+                    ? "开始工作：直接切换到“" + ((listBox.Items[index] as LayoutSummary) != null ? ((LayoutSummary)listBox.Items[index]).Name : "") + "”布局"
+                    : "点击卡片名称右侧的蓝色播放图标，可直接开始该布局");
+            }
+        }
+
+        private void LayoutListMouseMove(object sender, MouseEventArgs e)
+        {
+            int index = HitTestStartIcon(e.Location);
+            SetHoverIcon(index);
+            var want = index >= 0 ? Cursors.Hand : Cursors.Default;
+            if (listBox.Cursor != want) listBox.Cursor = want;
+        }
+
+        private void LayoutListMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            int index = HitTestStartIcon(e.Location);
+            if (index < 0)
+            {
+                if (pressedIconIndex != -1)
+                {
+                    int old = pressedIconIndex;
+                    pressedIconIndex = -1;
+                    InvalidateLayoutItem(old);
+                }
+                return;
+            }
+            pressedIconIndex = index;
+            InvalidateLayoutItem(index);
+            if (listBox.SelectedIndex != index) listBox.SelectedIndex = index;
+            var item = listBox.Items[index] as LayoutSummary;
+            if (item != null)
+            {
+                var target = item;
+                // 延迟到鼠标事件处理完再恢复，避免恢复耗时阻塞按下/抬起状态
+                BeginInvoke((Action)(() => RestoreLayout(target)));
+            }
+        }
+
+        private void LayoutListMouseUp(object sender, MouseEventArgs e)
+        {
+            if (pressedIconIndex == -1) return;
+            int old = pressedIconIndex;
+            pressedIconIndex = -1;
+            InvalidateLayoutItem(old);
+        }
+
+        private void LayoutListDoubleClick(object sender, EventArgs e)
+        {
+            var me = e as MouseEventArgs;
+            if (me != null && HitTestStartIcon(me.Location) >= 0) return;
+            var pt = listBox.PointToClient(Cursor.Position);
+            if (HitTestStartIcon(pt) >= 0) return;
+            RestoreSelected();
+        }
+
         private void DrawLayoutItem(object sender, DrawItemEventArgs e)
         {
             if (e.Index < 0) return;
@@ -5073,30 +5166,48 @@ namespace WindowLayoutLauncher
             }
 
             var item = listBox.Items[e.Index] as LayoutSummary;
-            var rect = new Rectangle(e.Bounds.Left + 4, e.Bounds.Top + 6, e.Bounds.Width - 8, e.Bounds.Height - 12);
+            var rect = GetCardRect(e.Bounds);
             bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            if (selected)
+            {
+                // 选中态：蓝色外发光 + 更深的投影，让当前卡片明显“浮”起来
+                for (int i = 2; i >= 1; i--)
+                {
+                    var glowRect = Rectangle.Inflate(rect, i, i);
+                    using (var glowPath = UiTheme.RoundedRect(glowRect, 15))
+                    using (var glow = new SolidBrush(Color.FromArgb(i == 2 ? 30 : 58, UiTheme.Blue)))
+                    {
+                        e.Graphics.FillPath(glow, glowPath);
+                    }
+                }
+            }
             using (var path = UiTheme.RoundedRect(rect, 14))
             using (var lightPath = UiTheme.RoundedRect(new Rectangle(rect.X - 2, rect.Y - 2, rect.Width, rect.Height), 14))
-            using (var darkPath = UiTheme.RoundedRect(new Rectangle(rect.X + 3, rect.Y + 4, rect.Width, rect.Height), 14))
-            using (var light = new SolidBrush(Color.FromArgb(selected ? 128 : 50, 255, 255, 255)))
-            using (var shadow = new SolidBrush(Color.FromArgb(selected ? 36 : 0, 112, 130, 150)))
-            using (var fill = new SolidBrush(selected ? UiTheme.Selection : UiTheme.Panel))
-            using (var border = new Pen(selected ? Color.FromArgb(150, 255, 255, 255) : Color.FromArgb(0, 255, 255, 255)))
+            using (var darkPath = UiTheme.RoundedRect(new Rectangle(rect.X + 3, rect.Y + (selected ? 5 : 4), rect.Width, rect.Height), 14))
+            using (var light = new SolidBrush(Color.FromArgb(selected ? 150 : 50, 255, 255, 255)))
+            using (var shadow = new SolidBrush(selected ? Color.FromArgb(88, 44, 84, 140) : Color.FromArgb(0, 112, 130, 150)))
+            using (var fillBrush = selected
+                ? (Brush)new LinearGradientBrush(new Rectangle(rect.X, rect.Y - 1, rect.Width, rect.Height + 2), Color.FromArgb(228, 239, 255), Color.FromArgb(196, 218, 250), LinearGradientMode.Vertical)
+                : new SolidBrush(UiTheme.Panel))
+            using (var border = new Pen(selected ? Color.FromArgb(225, 48, 126, 255) : Color.FromArgb(70, 255, 255, 255), selected ? 1.8F : 1F))
             {
                 if (selected)
                 {
                     e.Graphics.FillPath(light, lightPath);
                     e.Graphics.FillPath(shadow, darkPath);
                 }
-                e.Graphics.FillPath(fill, path);
-                if (selected) e.Graphics.DrawPath(border, path);
+                e.Graphics.FillPath(fillBrush, path);
+                e.Graphics.DrawPath(border, path);
             }
 
             if (selected)
             {
                 using (var accent = new SolidBrush(UiTheme.Blue))
-                using (var accentPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 9, rect.Top + 13, 4, rect.Height - 26), 2))
+                using (var accentGlow = new SolidBrush(Color.FromArgb(70, UiTheme.Blue)))
+                using (var accentPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 7, rect.Top + 12, 5, rect.Height - 24), 2))
+                using (var accentGlowPath = UiTheme.RoundedRect(new Rectangle(rect.Left + 5, rect.Top + 10, 9, rect.Height - 20), 4))
                 {
+                    e.Graphics.FillPath(accentGlow, accentGlowPath);
                     e.Graphics.FillPath(accent, accentPath);
                 }
             }
@@ -5112,19 +5223,85 @@ namespace WindowLayoutLauncher
                    + "｜" + FormatSavedAt(item.SavedAt)
                    + (string.IsNullOrWhiteSpace(item.Hotkey) ? "" : "｜快捷键 " + item.Hotkey));
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
-            int textLeft = rect.Left + (selected ? 22 : 14);
+            int textLeft = rect.Left + (selected ? 24 : 14);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
+            var iconRect = GetStartIconRect(e.Bounds);
+            int nameWidth = Math.Max(40, iconRect.Left - 8 - textLeft);
             int textWidth = rect.Width - 30 - (previewWidth > 0 ? previewWidth + 12 : 0);
             using (var nameFont = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold))
             using (var metaFont = new Font("Microsoft YaHei UI", 8.5F))
             {
-                TextRenderer.DrawText(e.Graphics, name, nameFont, new Rectangle(textLeft, rect.Top + 13, textWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(e.Graphics, name, nameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
                 TextRenderer.DrawText(e.Graphics, "开始" + mode, metaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(e.Graphics, meta, metaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(e.Graphics, meta, metaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             }
             if (previewWidth > 0 && item != null)
             {
                 DrawLayoutPreview(e.Graphics, item, new Rectangle(rect.Right - previewWidth - 12, rect.Top + 13, previewWidth, rect.Height - 26));
+            }
+            if (item != null)
+            {
+                DrawStartIcon(e.Graphics, iconRect, e.Index == hoverIconIndex, e.Index == pressedIconIndex);
+            }
+        }
+
+        private static Rectangle GetCardRect(Rectangle bounds)
+        {
+            return new Rectangle(bounds.Left + 4, bounds.Top + 6, bounds.Width - 8, bounds.Height - 12);
+        }
+
+        /// <summary>卡片名称右侧“开始工作”图标按钮的区域（与 DrawLayoutItem 保持一致）。</summary>
+        private static Rectangle GetStartIconRect(Rectangle bounds)
+        {
+            var rect = GetCardRect(bounds);
+            int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
+            const int size = 30;
+            int right = previewWidth > 0 ? rect.Right - previewWidth - 12 - 10 : rect.Right - 10;
+            return new Rectangle(right - size, rect.Top + 10, size, size);
+        }
+
+        private void DrawStartIcon(Graphics g, Rectangle r, bool hover, bool pressed)
+        {
+            int size = r.Width;
+            var circle = new Rectangle(r.X, r.Y + (pressed ? 1 : 0), size, size);
+            if (hover && !pressed)
+            {
+                using (var haloPath = UiTheme.RoundedRect(Rectangle.Inflate(circle, 3, 3), (size + 6) / 2))
+                using (var halo = new SolidBrush(Color.FromArgb(60, UiTheme.Blue)))
+                {
+                    g.FillPath(halo, haloPath);
+                }
+                using (var shadowPath = UiTheme.RoundedRect(new Rectangle(circle.X + 1, circle.Y + 3, circle.Width, circle.Height), size / 2))
+                using (var shadow = new SolidBrush(Color.FromArgb(55, 30, 70, 140)))
+                {
+                    g.FillPath(shadow, shadowPath);
+                }
+            }
+            using (var circlePath = UiTheme.RoundedRect(circle, size / 2))
+            using (var circleBrush = new LinearGradientBrush(
+                new Rectangle(circle.X, circle.Y - 1, circle.Width, circle.Height + 2),
+                pressed ? UiTheme.BlueDark : (hover ? Color.FromArgb(72, 148, 255) : UiTheme.Blue),
+                pressed ? Color.FromArgb(19, 78, 200) : (hover ? UiTheme.Blue : Color.FromArgb(36, 108, 235)),
+                LinearGradientMode.Vertical))
+            using (var circlePen = new Pen(Color.FromArgb(110, 255, 255, 255), 1F))
+            {
+                g.FillPath(circleBrush, circlePath);
+                g.DrawPath(circlePen, circlePath);
+            }
+            // 白色播放三角：表示“开始 / 切换到这个布局”
+            float cx = circle.X + size / 2F + 1F;
+            float cy = circle.Y + size / 2F;
+            using (var triangle = new GraphicsPath())
+            using (var playBrush = new SolidBrush(Color.White))
+            {
+                float h = size * 0.22F;
+                triangle.AddPolygon(new[]
+                {
+                    new PointF(cx - size * 0.12F, cy - h),
+                    new PointF(cx - size * 0.12F, cy + h),
+                    new PointF(cx + size * 0.19F, cy)
+                });
+                g.FillPath(playBrush, triangle);
             }
         }
 
