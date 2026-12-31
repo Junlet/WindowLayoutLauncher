@@ -2284,7 +2284,20 @@ namespace WindowLayoutLauncher
                     failReason = "INFO:程序已在运行，但没有更多可摆放的窗口";
                     return IntPtr.Zero;
                 }
-                // 完全没有可见窗口（后台 / 托盘运行）：不在这里放弃，继续往下把它唤出来
+                // 完全没有可见窗口（后台 / 托盘运行）：先尝试显示被隐藏的主窗口。
+                // 找不到就不动它——不要重新启动 exe，QQ 这类允许多开的程序会直接再开一个实例（托盘里出现第二个图标）
+                var hiddenMain = FindHiddenMainWindowForProcesses(runningProcesses, used, before, keyword);
+                if (hiddenMain != IntPtr.Zero)
+                {
+                    try { Native.ShowWindowAsync(hiddenMain, 9); } catch { }
+                    for (int i = 0; i < 10; i++)
+                    {
+                        Thread.Sleep(100);
+                        if (Native.IsWindowVisible(hiddenMain)) return hiddenMain;
+                    }
+                }
+                failReason = "INFO:程序已在后台运行，但没有可显示的窗口（托盘运行）；请先从托盘图标打开它（" + (item.Title ?? processName ?? "") + "）";
+                return IntPtr.Zero;
             }
 
             bool launched = false;
@@ -2349,7 +2362,7 @@ namespace WindowLayoutLauncher
             if (!launched)
             {
                 // exe 启动不了（路径失效 / 没记 exe）：程序在后台跑的话，直接把被隐藏的主窗口显示出来
-                var hidden = FindHiddenMainWindowForProcesses(runningProcesses, used, before);
+                var hidden = FindHiddenMainWindowForProcesses(runningProcesses, used, before, keyword);
                 if (hidden != IntPtr.Zero)
                 {
                     try { Native.ShowWindowAsync(hidden, 9); } catch { }
@@ -2364,8 +2377,6 @@ namespace WindowLayoutLauncher
             }
 
             int waitTimeout = AppLauncher.LaunchWaitTimeoutMs(item, exePath, packaged);
-            // 程序本来就在后台运行，只是等它被唤出来，不需要像冷启动那样等很久
-            if (processRunning && waitTimeout > 10000) waitTimeout = 10000;
             var created = WaitFor(() =>
             {
                 var latest = WindowTools.GetTopLevelWindows();
@@ -2378,17 +2389,11 @@ namespace WindowLayoutLauncher
             {
                 // 有些程序二次启动只是把后台隐藏的主窗口显示出来，窗口可能还没标题：最后按进程找一次隐藏窗口并显示
                 var latestProcesses = string.IsNullOrWhiteSpace(processName) ? new Process[0] : GetProcessesByNameSafe(processName);
-                var hidden = FindHiddenMainWindowForProcesses(latestProcesses, used, before);
+                var hidden = FindHiddenMainWindowForProcesses(latestProcesses, used, before, keyword);
                 if (hidden != IntPtr.Zero)
                 {
                     try { Native.ShowWindowAsync(hidden, 9); } catch { }
                     return hidden;
-                }
-
-                if (processRunning)
-                {
-                    failReason = "INFO:程序已在后台运行，尝试唤醒后仍没有出现窗口（" + (item.Title ?? processName ?? "") + "）";
-                    return IntPtr.Zero;
                 }
 
                 failReason = packaged
@@ -2449,7 +2454,7 @@ namespace WindowLayoutLauncher
         }
 
         /// <summary>找进程被隐藏起来的主窗口（后台 / 托盘运行），恢复时把它重新显示出来。</summary>
-        private static IntPtr FindHiddenMainWindowForProcesses(Process[] processes, HashSet<IntPtr> used, HashSet<IntPtr> exclude)
+        private static IntPtr FindHiddenMainWindowForProcesses(Process[] processes, HashSet<IntPtr> used, HashSet<IntPtr> exclude, string keyword = null)
         {
             if (processes == null || processes.Length == 0) return IntPtr.Zero;
             var ids = new HashSet<int>();
@@ -2460,8 +2465,15 @@ namespace WindowLayoutLauncher
             }
             if (ids.Count == 0) return IntPtr.Zero;
 
-            IntPtr best = IntPtr.Zero;
-            long bestArea = 0;
+            // 优先级：标题包含保存时的关键字 > 有标题的隐藏窗口 > 面积最大的隐藏窗口（无标题时的后备）。
+            // 不按 WS_EX_TOOLWINDOW 过滤：QQ 这类托盘程序的主面板可能被标成工具窗口。
+            return FindHiddenWindowCore(ids, used, exclude, keyword);
+        }
+
+        private static IntPtr FindHiddenWindowCore(HashSet<int> ids, HashSet<IntPtr> used, HashSet<IntPtr> exclude, string keyword)
+        {
+            IntPtr bestKeyword = IntPtr.Zero, bestTitled = IntPtr.Zero, bestAny = IntPtr.Zero;
+            long bestKeywordArea = 0, bestTitledArea = 0, bestAnyArea = 0;
             Native.EnumWindows((hWnd, lParam) =>
             {
                 uint pid;
@@ -2471,19 +2483,41 @@ namespace WindowLayoutLauncher
                 if (used != null && used.Contains(hWnd)) return true;
                 if (exclude != null && exclude.Contains(hWnd)) return true;
                 if (Native.GetWindow(hWnd, Native.GW_OWNER) != IntPtr.Zero) return true;
-                if ((Native.GetWindowLong(hWnd, Native.GWL_EXSTYLE) & Native.WS_EX_TOOLWINDOW) != 0) return true;
-                if (Native.GetWindowTextLength(hWnd) <= 0) return true;
-                Native.RECT rect;
-                if (!Native.GetWindowRect(hWnd, out rect)) return true;
-                long area = (long)(rect.Right - rect.Left) * (rect.Bottom - rect.Top);
-                if (area > bestArea)
+
+                var normal = WindowTools.GetNormalPlacement(hWnd);
+                long w = normal.Width, h = normal.Height;
+                if (w <= 0 || h <= 0)
                 {
-                    bestArea = area;
-                    best = hWnd;
+                    Native.RECT rect2;
+                    if (!Native.GetWindowRect(hWnd, out rect2)) return true;
+                    w = rect2.Right - rect2.Left;
+                    h = rect2.Bottom - rect2.Top;
+                }
+                if (w < 100 || h < 80) return true;
+                long area = w * h;
+
+                var title = GetWindowTitleSafe(hWnd);
+                if (!string.IsNullOrWhiteSpace(keyword) && title.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0 && area > bestKeywordArea)
+                {
+                    bestKeywordArea = area;
+                    bestKeyword = hWnd;
+                }
+                if (!string.IsNullOrWhiteSpace(title) && area > bestTitledArea)
+                {
+                    bestTitledArea = area;
+                    bestTitled = hWnd;
+                }
+                if (area > bestAnyArea)
+                {
+                    bestAnyArea = area;
+                    bestAny = hWnd;
                 }
                 return true;
             }, IntPtr.Zero);
-            return best;
+
+            if (bestKeyword != IntPtr.Zero) return bestKeyword;
+            if (bestTitled != IntPtr.Zero) return bestTitled;
+            return bestAny;
         }
 
         private static string GetUwpAppUserModelId(string exePath, string processName)
