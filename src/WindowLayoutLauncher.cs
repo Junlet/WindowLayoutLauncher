@@ -1506,8 +1506,21 @@ namespace WindowLayoutLauncher
                 }
             }
 
+            // 恢复完成后，把不属于这个布局的可见窗口最小化（布局用到的窗口和系统窗口不动）
+            int minimized = 0;
+            try
+            {
+                if (progress != null) progress("正在最小化无关窗口…");
+                minimized = MinimizeUnrelatedWindows(layout, used, logLines);
+            }
+            catch (Exception ex)
+            {
+                logLines.Add("最小化无关窗口时出错: " + ex.Message);
+            }
+
             logLines.Add("");
-            logLines.Add("结果: 成功 " + ok + "，失败 " + failed);
+            logLines.Add("结果: 成功 " + ok + "，失败 " + failed +
+                         (minimized > 0 ? "，最小化无关窗口 " + minimized + " 个" : ""));
             if (failDetails.Count > 0)
             {
                 logLines.Add("失败详情:");
@@ -1530,9 +1543,149 @@ namespace WindowLayoutLauncher
             {
                 Ok = ok,
                 Failed = failed,
-                Message = failed > 0 ? "已恢复 " + ok + "，失败 " + failed : "已恢复窗口布局 " + ok,
+                Minimized = minimized,
+                Message = (failed > 0
+                    ? "已恢复 " + ok + "，失败 " + failed
+                    : "已恢复窗口布局 " + ok)
+                    + (minimized > 0 ? "，无关窗口已最小化 " + minimized + " 个" : ""),
                 FailDetails = failDetails
             };
+        }
+
+        /// <summary>
+        /// 恢复布局后把无关窗口最小化：窗口既没被本次恢复使用，进程又对不上布局里的任何一项
+        /// （应用按进程名 / exe 路径 / AUMID 包族，浏览器按家族进程名），才最小化。
+        /// 系统外壳窗口和本程序自己的窗口一律不动。
+        /// </summary>
+        private int MinimizeUnrelatedWindows(LayoutConfig layout, HashSet<IntPtr> used, List<string> logLines)
+        {
+            var currentPid = Process.GetCurrentProcess().Id;
+            // --restore 命令行和常驻主程序是同一个 exe 的不同进程，按进程名排除才能都挡住
+            var ownProcessName = Process.GetCurrentProcess().ProcessName;
+            var appProcessNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var appExePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var appAumids = new List<string>();
+            var browserProcessNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hasExplorerItem = false;
+            bool hasStoreItem = false;
+
+            foreach (var item in layout.Items ?? new List<LayoutItem>())
+            {
+                if (EqualsIgnoreCase(item.Kind, "explorer"))
+                {
+                    hasExplorerItem = true;
+                    continue;
+                }
+                if (EqualsIgnoreCase(item.Kind, "browser"))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.ProcessName)) browserProcessNames.Add(item.ProcessName);
+                    var exe = ResolveBrowserExe(item.Browser, item.ProcessName);
+                    if (!string.IsNullOrWhiteSpace(exe))
+                    {
+                        browserProcessNames.Add(exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                            ? exe.Substring(0, exe.Length - 4)
+                            : exe);
+                    }
+                    continue;
+                }
+                if (EqualsIgnoreCase(item.Kind, "app"))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.ProcessName)) appProcessNames.Add(item.ProcessName);
+                    if (!string.IsNullOrWhiteSpace(item.ExePath)) appExePaths.Add(FullPathTrim(item.ExePath));
+                    if (AppLauncher.IsValidAumid(item.Aumid))
+                    {
+                        appAumids.Add(item.Aumid);
+                        hasStoreItem = true;
+                    }
+                }
+            }
+
+            // 与保存时 IsIgnoredAppWindow 相同的系统噪声进程：布局不会保存它们，也不去最小化它们
+            var systemProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "dwm", "sihost", "ShellExperienceHost", "StartMenuExperienceHost",
+                "SearchHost", "TextInputHost", "SystemSettings", "RuntimeBroker",
+                "LockApp", "SpeedBall", "msedgewebview2"
+            };
+
+            int minimized = 0;
+            foreach (var w in WindowTools.GetTopLevelWindows())
+            {
+                if (used.Contains(w.Hwnd)) continue;
+                if (w.ProcessId == currentPid) continue;
+                if (EqualsIgnoreCase(w.ProcessName, ownProcessName)) continue;
+                if (EqualsIgnoreCase(w.Title, "Program Manager")) continue;
+                // 小的浮动工具窗口（快速框选条、显卡悬浮层之类）不是任务窗口，不当作无关窗口处理
+                if (IsSmallToolWindow(w.Hwnd, w.W, w.H)) continue;
+
+                var pn = w.ProcessName ?? "";
+                if (systemProcesses.Contains(pn))
+                {
+                    // 商店应用窗口托管在 ApplicationFrameHost 里：能对上布局里某个应用的包族就保留，
+                    // 对不上就当作无关窗口最小化
+                    if (EqualsIgnoreCase(pn, "ApplicationFrameHost") && hasStoreItem)
+                    {
+                        var aumid = AppLauncher.GetAumidForWindow(w.Hwnd);
+                        if (!string.IsNullOrEmpty(aumid) && appAumids.Any(a => SamePackageFamily(a, aumid))) continue;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                else if (EqualsIgnoreCase(pn, "explorer"))
+                {
+                    // explorer 既可能是布局要恢复的文件夹窗口，也承载着桌面外壳：
+                    // 布局里有文件夹项就不动 explorer 的任何窗口，避免误伤
+                    if (hasExplorerItem) continue;
+                }
+                else if (BrowserProbe.IsBrowserProcessName(pn))
+                {
+                    // 布局里包含这个浏览器的窗口就全部保留（同一浏览器的多个窗口无法按配置可靠区分）
+                    if (browserProcessNames.Contains(pn)) continue;
+                }
+                else
+                {
+                    if (appProcessNames.Contains(pn)) continue;
+                    if (appExePaths.Count > 0)
+                    {
+                        var exePath = WindowTools.GetProcessPath(w.ProcessId);
+                        if (!string.IsNullOrWhiteSpace(exePath) && appExePaths.Contains(FullPathTrim(exePath))) continue;
+                    }
+                }
+
+                // SW_MINIMIZE：只收起，不关闭，也不把别的窗口拉到前台
+                if (Native.ShowWindowAsync(w.Hwnd, 6))
+                {
+                    minimized++;
+                    logLines.Add("◇ 已最小化无关窗口: " + pn + " - " + w.Title);
+                }
+            }
+            return minimized;
+        }
+
+        /// <summary>AUMID 的包族部分（"!" 之前）是否相同：同一包的不同入口窗口视为同一应用。</summary>
+        private static bool SamePackageFamily(string a, string b)
+        {
+            var familyA = (a ?? "").Split('!')[0];
+            var familyB = (b ?? "").Split('!')[0];
+            return EqualsIgnoreCase(familyA, familyB);
+        }
+
+        /// <summary>
+        /// 小尺寸且带 WS_EX_TOOLWINDOW 样式的浮动工具窗口（框选条、悬浮球、Overlay 等）：
+        /// 不是用户摆布的任务窗口，最小化它们只会凭空收走浮层。大窗口即使标了工具样式
+        /// （QQ 这类托盘程序的主面板可能如此）也照常参与无关窗口判定。
+        /// </summary>
+        private static bool IsSmallToolWindow(IntPtr hwnd, int width, int height)
+        {
+            try
+            {
+                if (width >= 400 && height >= 260) return false;
+                int style = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                return (style & Native.WS_EX_TOOLWINDOW) != 0;
+            }
+            catch { return false; }
         }
 
         private static string GetWindowTitleSafe(IntPtr hwnd)
@@ -2840,6 +2993,8 @@ namespace WindowLayoutLauncher
     {
         public int Ok { get; set; }
         public int Failed { get; set; }
+        /// <summary>恢复布局时顺带最小化的无关窗口数量。</summary>
+        public int Minimized { get; set; }
         public string Message { get; set; }
         public List<string> FailDetails { get; set; }
     }
