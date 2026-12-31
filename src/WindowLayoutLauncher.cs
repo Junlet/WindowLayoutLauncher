@@ -49,6 +49,7 @@ namespace WindowLayoutLauncher
 
 
 
+
         static void Main(string[] args)
         {
             try
@@ -371,6 +372,14 @@ namespace WindowLayoutLauncher
         [DataMember(Name = "launch_args", EmitDefaultValue = false)]
         public string LaunchArgs { get; set; }
 
+        /// <summary>Microsoft Store / UWP 应用的应用标识（AUMID，形如 包族名!AppId），用于可靠启动。</summary>
+        [DataMember(Name = "aumid", EmitDefaultValue = false)]
+        public string Aumid { get; set; }
+
+        /// <summary>启动链接（例如 Obsidian 的 obsidian://open?vault=...），按仓库直链启动。</summary>
+        [DataMember(Name = "launch_uri", EmitDefaultValue = false)]
+        public string LaunchUri { get; set; }
+
         [DataMember(Name = "title_keyword", EmitDefaultValue = false)]
         public string TitleKeyword { get; set; }
 
@@ -467,6 +476,22 @@ namespace WindowLayoutLauncher
         public int Y { get; set; }
         public int W { get; set; }
         public int H { get; set; }
+
+        private string aumid;
+        /// <summary>窗口所属应用的应用标识（AUMID）；普通桌面程序为空。延迟查询，避免每次枚举窗口都调用系统接口。</summary>
+        public string Aumid
+        {
+            get
+            {
+                if (aumid == null)
+                {
+                    aumid = AppLauncher.GetAumidForWindow(Hwnd);
+                    if (string.IsNullOrEmpty(aumid) && ProcessId > 0) aumid = AppLauncher.GetAumidForProcess(ProcessId);
+                }
+                return aumid;
+            }
+            set { aumid = value; }
+        }
     }
 
     public class ExplorerInfo
@@ -1266,17 +1291,37 @@ namespace WindowLayoutLauncher
             {
                 var exePath = WindowTools.GetProcessPath(app.ProcessId);
                 if (IsIgnoredAppWindow(app, exePath, currentExe)) continue;
-                if (IsWindowExcluded(exclusions, needExeForExclusion, app.ProcessName, app.Title, exePath, app.ProcessId, null))
+
+                // 托管在 ApplicationFrameHost 里的 Store 应用：解析真正属于它的应用进程和 AUMID
+                var itemProcessName = app.ProcessName;
+                var itemProcessId = app.ProcessId;
+                var itemExePath = exePath;
+                var aumid = AppLauncher.GetAumidForWindow(app.Hwnd);
+                if (string.IsNullOrEmpty(aumid)) aumid = AppLauncher.GetAumidForProcess(app.ProcessId);
+                if (EqualsIgnoreCase(app.ProcessName, "ApplicationFrameHost"))
+                {
+                    var hosted = AppLauncher.ResolveHostedApp(app.Hwnd, aumid);
+                    if (hosted == null) continue;
+                    itemProcessName = hosted.ProcessName;
+                    itemProcessId = hosted.ProcessId;
+                    itemExePath = hosted.ExePath;
+                    aumid = hosted.Aumid;
+                }
+
+                if (IsWindowExcluded(exclusions, needExeForExclusion, itemProcessName, app.Title, itemExePath, itemProcessId, null))
                 {
                     excludedCount++;
                     continue;
                 }
 
+                var isObsidian = AppLauncher.IsObsidianApp(itemExePath, itemProcessName);
                 var item = new LayoutItem
                 {
                     Kind = "app",
-                    ProcessName = app.ProcessName,
-                    ExePath = exePath,
+                    ProcessName = itemProcessName,
+                    ExePath = itemExePath,
+                    Aumid = AppLauncher.IsValidAumid(aumid) ? aumid : null,
+                    LaunchUri = isObsidian ? AppLauncher.BuildObsidianLaunchUri(app.Title) : null,
                     Title = app.Title,
                     TitleKeyword = TitleKeywordFromTitle(app.Title),
                     X = app.X,
@@ -1324,7 +1369,7 @@ namespace WindowLayoutLauncher
             return layout;
         }
 
-        public RestoreResult Restore(string nameOrPath)
+        public RestoreResult Restore(string nameOrPath, Action<string> progress = null)
         {
             var path = File.Exists(nameOrPath) ? nameOrPath : GetLayoutPath(SafeName(nameOrPath));
             if (!File.Exists(path))
@@ -1405,7 +1450,7 @@ namespace WindowLayoutLauncher
                 }
                 else if (EqualsIgnoreCase(item.Kind, "app"))
                 {
-                    hwnd = FindOrOpenApp(item, topWindows, used, out failReason);
+                    hwnd = FindOrOpenApp(item, topWindows, used, out failReason, progress);
                 }
                 else
                 {
@@ -1535,7 +1580,7 @@ namespace WindowLayoutLauncher
                 {
                     report.Issues.Add(new HealthIssue { Level = "error", Message = "文件夹不存在：" + item.Path });
                 }
-                else if (EqualsIgnoreCase(item.Kind, "app") && !string.IsNullOrWhiteSpace(item.ExePath) && !File.Exists(item.ExePath))
+                else if (EqualsIgnoreCase(item.Kind, "app") && !AppLauncher.IsValidAumid(item.Aumid) && !string.IsNullOrWhiteSpace(item.ExePath) && !File.Exists(item.ExePath))
                 {
                     var isOpen = openWindows.Any(w => EqualsIgnoreCase(w.ProcessName, item.ProcessName));
                     if (!isOpen)
@@ -2169,33 +2214,34 @@ namespace WindowLayoutLauncher
             }
         }
 
-        private IntPtr FindOrOpenApp(LayoutItem item, List<WindowInfo> existing, HashSet<IntPtr> used, out string failReason)
+        private IntPtr FindOrOpenApp(LayoutItem item, List<WindowInfo> existing, HashSet<IntPtr> used, out string failReason, Action<string> progress = null)
         {
             failReason = null;
             var processName = item.ProcessName;
             var exePath = FullPathTrim(item.ExePath);
             var keyword = string.IsNullOrWhiteSpace(item.TitleKeyword) ? item.Title : item.TitleKeyword;
+            var packaged = AppLauncher.RequiresPackagedActivation(item);
+            var aumids = packaged ? AppLauncher.ResolveAumidCandidates(item) : new List<string>();
 
-            var found = FindBestAppWindow(existing, processName, exePath, keyword, used, null);
+            var found = FindBestAppWindow(existing, processName, exePath, keyword, used, null, aumids);
             if (found != null) return found.Hwnd;
 
-            if (string.IsNullOrWhiteSpace(processName) && string.IsNullOrWhiteSpace(exePath))
+            if (string.IsNullOrWhiteSpace(processName) && string.IsNullOrWhiteSpace(exePath) && aumids.Count == 0)
             {
                 failReason = "进程名和路径都为空，无法定位";
                 return IntPtr.Zero;
             }
 
             bool hasExe = !string.IsNullOrWhiteSpace(item.ExePath) && File.Exists(item.ExePath);
-            bool isUwp = !string.IsNullOrWhiteSpace(item.ExePath) &&
-                         ContainsIgnoreCase(item.ExePath, "\\WindowsApps\\");
+            bool isObsidian = AppLauncher.IsObsidianApp(exePath, processName);
 
             var before = new HashSet<IntPtr>(existing
-                .Where(w => IsSameAppWindow(w, processName, exePath))
+                .Where(w => IsSameAppWindow(w, processName, exePath) || MatchesAumid(w, aumids))
                 .Select(w => w.Hwnd));
 
             // 程序已经在跑（桌面整理这类托盘常驻工具最常见）：不再启动重复实例，也不再干等窗口。
-            // 有主窗口就直接拿来摆位；没有窗口就给一条提示，不算失败。
-            if (!string.IsNullOrWhiteSpace(processName))
+            // Store 应用不能按宿主进程名判断，交给 AUMID 激活去处理。
+            if (!packaged && !isObsidian && !string.IsNullOrWhiteSpace(processName))
             {
                 var running = Process.GetProcessesByName(processName);
                 if (running.Length > 0)
@@ -2211,20 +2257,47 @@ namespace WindowLayoutLauncher
                 }
             }
 
-            if (!hasExe && !isUwp && string.IsNullOrWhiteSpace(processName))
-            {
-                failReason = "程序路径不存在且无进程名: " + (item.ExePath ?? "(空)");
-                return IntPtr.Zero;
-            }
-
             bool launched = false;
             string launchError = null;
+            var displayName = !string.IsNullOrWhiteSpace(item.Title)
+                ? item.Title
+                : (!string.IsNullOrWhiteSpace(processName) ? processName : Path.GetFileNameWithoutExtension(item.ExePath ?? ""));
+            if (string.IsNullOrEmpty(displayName)) displayName = "应用";
+            if (displayName.Length > 24) displayName = displayName.Substring(0, 24) + "…";
+            if (progress != null) progress("正在启动：" + displayName + "…");
 
-            if (hasExe)
+            // 1) Obsidian：带仓库链接启动，直接开 exe 只会弹仓库选择器
+            if (isObsidian)
+            {
+                var uri = AppLauncher.ResolveObsidianLaunchUri(item);
+                if (!string.IsNullOrWhiteSpace(uri) && AppLauncher.LaunchObsidianWithUri(uri, item.ExePath, out launchError))
+                {
+                    launched = true;
+                }
+            }
+
+            // 2) Microsoft Store / UWP 应用：AUMID + COM 激活，失败再用 shell:AppsFolder 兜底
+            if (!launched && packaged)
+            {
+                string packagedError;
+                launched = AppLauncher.LaunchPackagedAppForItem(item, out packagedError);
+                if (!launched) launchError = packagedError;
+            }
+
+            // 3) 普通桌面程序：按 exe 启动（带工作目录与已记录的启动参数）
+            if (!launched && hasExe && !packaged)
             {
                 try
                 {
-                    Process.Start(item.ExePath);
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = item.ExePath,
+                        UseShellExecute = true
+                    };
+                    var dir = Path.GetDirectoryName(item.ExePath);
+                    if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir)) psi.WorkingDirectory = dir;
+                    if (!string.IsNullOrWhiteSpace(item.LaunchArgs)) psi.Arguments = item.LaunchArgs;
+                    Process.Start(psi);
                     launched = true;
                 }
                 catch (Exception ex)
@@ -2233,54 +2306,37 @@ namespace WindowLayoutLauncher
                 }
             }
 
-            if (!launched && isUwp)
+            if (!launched)
             {
-                try
+                if (!string.IsNullOrWhiteSpace(processName))
                 {
-                    var psi = new ProcessStartInfo();
-                    psi.FileName = "explorer.exe";
-                    psi.Arguments = "shell:appsFolder\\" + GetUwpAppUserModelId(item.ExePath, processName);
-                    psi.UseShellExecute = true;
-                    Process.Start(psi);
-                    launched = true;
-                }
-                catch (Exception ex)
-                {
-                    launchError = (launchError ?? "") + " UWP启动也失败: " + ex.Message;
-                }
-            }
-
-            if (!launched && !string.IsNullOrWhiteSpace(processName))
-            {
-                var existingProc = Process.GetProcessesByName(processName)
-                    .FirstOrDefault(p => !before.Contains(GetMainWindowHandleSafe(p)));
-                if (existingProc != null && existingProc.MainWindowHandle != IntPtr.Zero)
-                {
-                    return existingProc.MainWindowHandle;
+                    var existingProc = Process.GetProcessesByName(processName)
+                        .FirstOrDefault(p => !before.Contains(GetMainWindowHandleSafe(p)));
+                    if (existingProc != null && existingProc.MainWindowHandle != IntPtr.Zero)
+                    {
+                        return existingProc.MainWindowHandle;
+                    }
                 }
 
-                failReason = "无法启动程序，路径不存在或无权限: " + (item.ExePath ?? "(空)") +
+                failReason = "无法启动程序: " + (item.ExePath ?? (processName ?? "(空)")) +
                              (launchError != null ? " (" + launchError + ")" : "");
                 return IntPtr.Zero;
             }
 
-            if (!launched)
-            {
-                failReason = "无法启动: " + (launchError ?? "未知原因");
-                return IntPtr.Zero;
-            }
-
+            int waitTimeout = AppLauncher.LaunchWaitTimeoutMs(item, exePath, packaged);
             var created = WaitFor(() =>
             {
                 var latest = WindowTools.GetTopLevelWindows();
-                var fresh = FindBestAppWindow(latest, processName, exePath, keyword, used, before);
+                var fresh = FindBestAppWindow(latest, processName, exePath, keyword, used, before, aumids);
                 if (fresh != null) return fresh;
-                return FindBestAppWindow(latest, processName, exePath, "", used, before);
-            }, 8000);
+                return FindBestAppWindow(latest, processName, exePath, "", used, before, aumids);
+            }, waitTimeout, true, progress, "仍在等待 " + displayName + " 窗口打开…");
 
             if (created == null)
             {
-                failReason = "等待程序窗口超时 (进程=" + (processName ?? "?") + ")";
+                failReason = packaged
+                    ? "等待应用窗口超时（AUMID=" + (aumids.Count > 0 ? aumids[0] : (item.Aumid ?? "?")) + "）"
+                    : "等待程序窗口超时 (进程=" + (processName ?? "?") + ")";
                 return IntPtr.Zero;
             }
             return created.Hwnd;
@@ -2319,12 +2375,12 @@ namespace WindowLayoutLauncher
             return processName ?? "";
         }
 
-        private static WindowInfo FindBestAppWindow(List<WindowInfo> windows, string processName, string exePath, string keyword, HashSet<IntPtr> used, HashSet<IntPtr> exclude)
+        private static WindowInfo FindBestAppWindow(List<WindowInfo> windows, string processName, string exePath, string keyword, HashSet<IntPtr> used, HashSet<IntPtr> exclude, List<string> expectedAumids = null)
         {
             var candidates = windows
                 .Where(w => !used.Contains(w.Hwnd))
                 .Where(w => exclude == null || !exclude.Contains(w.Hwnd))
-                .Where(w => IsSameAppWindow(w, processName, exePath))
+                .Where(w => IsSameAppWindow(w, processName, exePath) || MatchesAumid(w, expectedAumids))
                 .ToList();
 
             if (!string.IsNullOrWhiteSpace(keyword))
@@ -2341,6 +2397,18 @@ namespace WindowLayoutLauncher
                 .OrderBy(w => w.IsMinimized ? 1 : 0)
                 .ThenBy(w => w.X).ThenBy(w => w.Y)
                 .FirstOrDefault();
+        }
+
+        private static bool MatchesAumid(WindowInfo window, List<string> expectedAumids)
+        {
+            if (window == null || expectedAumids == null || expectedAumids.Count == 0) return false;
+            var aumid = window.Aumid;
+            if (string.IsNullOrEmpty(aumid)) return false;
+            for (int i = 0; i < expectedAumids.Count; i++)
+            {
+                if (EqualsIgnoreCase(aumid, expectedAumids[i])) return true;
+            }
+            return false;
         }
 
         private static bool IsSameAppWindow(WindowInfo window, string processName, string exePath)
@@ -2361,11 +2429,27 @@ namespace WindowLayoutLauncher
 
         private static T WaitFor<T>(Func<T> getter, int timeoutMs) where T : class
         {
+            return WaitFor(getter, timeoutMs, false, null, null);
+        }
+
+        /// <summary>轮询等待窗口出现；pumpMessages 为 true 时保持界面消息畅通（等待慢启动应用时不会假死）。</summary>
+        private static T WaitFor<T>(Func<T> getter, int timeoutMs, bool pumpMessages, Action<string> progress, string slowHint) where T : class
+        {
             var sw = Stopwatch.StartNew();
+            bool hintShown = false;
             while (sw.ElapsedMilliseconds < timeoutMs)
             {
                 var value = getter();
                 if (value != null) return value;
+                if (pumpMessages)
+                {
+                    try { Application.DoEvents(); } catch { }
+                    if (!hintShown && timeoutMs > 10000 && sw.ElapsedMilliseconds > 6000 && progress != null && !string.IsNullOrEmpty(slowHint))
+                    {
+                        hintShown = true;
+                        progress(slowHint);
+                    }
+                }
                 Thread.Sleep(100);
             }
             return null;
@@ -2431,7 +2515,14 @@ namespace WindowLayoutLauncher
                 "msedgewebview2"
             };
 
-            if (ignoredProcesses.Contains(processName)) return true;
+            if (ignoredProcesses.Contains(processName))
+            {
+                // 商店应用（设置、计算器等）常托管在 ApplicationFrameHost / SystemSettings 里：
+                // 能解析出有效的应用标识（AUMID）就当成真正的应用窗口保存，而不是当系统噪声丢掉。
+                bool storeHost = EqualsIgnoreCase(processName, "ApplicationFrameHost") || EqualsIgnoreCase(processName, "SystemSettings");
+                if (storeHost && AppLauncher.IsValidAumid(window.Aumid)) return false;
+                return true;
+            }
             if (!string.IsNullOrWhiteSpace(exePath) && EqualsIgnoreCase(FullPathTrim(exePath), currentExe)) return true;
 
             // 浏览器进程里剩下的窗口都是气泡/对话框（“翻译此页？”之类），不是真正的应用窗口
@@ -4170,6 +4261,742 @@ namespace WindowLayoutLauncher
         }
     }
 
+    /// <summary>
+    /// 应用启动器：移植自开源项目 biomes（AbdelGhafourRebbouh/biomes）的 AppLauncher。
+    /// 支持普通桌面程序、Microsoft Store / UWP 应用（AUMID + COM 激活，失败回退 shell:AppsFolder）、
+    /// Obsidian 仓库直链，以及慢启动应用的耐心等待。
+    /// </summary>
+    public static class AppLauncher
+    {
+        private const int ErrorInsufficientBuffer = 122;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const uint SeeMaskNoCloseProcess = 0x00000040;
+        private const uint SeeMaskFlagNoUI = 0x00000400;
+        private const int SwShowNormal = 1;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetApplicationUserModelId(IntPtr hProcess, ref uint appModelIdLength, StringBuilder appModelId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SHELLEXECUTEINFO
+        {
+            public int cbSize;
+            public uint fMask;
+            public IntPtr hwnd;
+            public string lpVerb;
+            public string lpFile;
+            public string lpParameters;
+            public string lpDirectory;
+            public int nShow;
+            public IntPtr hInstApp;
+            public IntPtr lpIDList;
+            public string lpClass;
+            public IntPtr hkeyClass;
+            public uint dwHotKey;
+            public IntPtr hIconOrMonitor;
+            public IntPtr hProcess;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO info);
+
+        [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IApplicationActivationManager
+        {
+            [PreserveSig]
+            int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+                                    [MarshalAs(UnmanagedType.LPWStr)] string arguments,
+                                    int options, out uint processId);
+            [PreserveSig]
+            int ActivateForFile([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+                                IntPtr itemArray, [MarshalAs(UnmanagedType.LPWStr)] string verb, out uint processId);
+            [PreserveSig]
+            int ActivateForProtocol([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+                                    IntPtr itemArray, out uint processId);
+        }
+
+        [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+        private class ApplicationActivationManager
+        {
+        }
+
+        /// <summary>托管在 ApplicationFrameHost 里的 Store 应用解析结果。</summary>
+        public class AppIdentity
+        {
+            public int ProcessId;
+            public string ProcessName;
+            public string ExePath;
+            public string Aumid;
+        }
+
+        private class ObsidianVaultInfo
+        {
+            public string Id;
+            public string Path;
+            public string Name;
+            public bool Open;
+            public long Ts;
+        }
+
+        private static bool EqualsIgnoreCase(string a, string b)
+        {
+            return string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool ContainsIgnoreCase(string text, string value)
+        {
+            if (string.IsNullOrEmpty(value)) return true;
+            return (text ?? "").IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // ───────────── AUMID（Microsoft Store / UWP 应用） ─────────────
+
+        public static bool IsValidAumid(string aumid)
+        {
+            if (string.IsNullOrWhiteSpace(aumid)) return false;
+            var sep = aumid.IndexOf('!');
+            return sep > 0 && sep < aumid.Length - 1 && aumid.IndexOf('!', sep + 1) < 0;
+        }
+
+        public static bool IsPackagedAppPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) &&
+                   path.IndexOf("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool RequiresPackagedActivation(LayoutItem item)
+        {
+            if (item == null) return false;
+            if (IsValidAumid(item.Aumid)) return true;
+            return IsPackagedAppPath(item.ExePath);
+        }
+
+        private static string ReadAumidFromHandle(IntPtr handle)
+        {
+            uint length = 0;
+            int rc = GetApplicationUserModelId(handle, ref length, null);
+            if (rc != ErrorInsufficientBuffer || length == 0) return "";
+            var buffer = new StringBuilder((int)length);
+            rc = GetApplicationUserModelId(handle, ref length, buffer);
+            return rc == 0 ? buffer.ToString() : "";
+        }
+
+        private static readonly Guid AppUserModelIdFmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+        private const uint AppUserModelIdPid = 5;
+        private static readonly Guid PropertyStoreIid = new Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99");
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out IPropertyStore propertyStore);
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+        [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            [PreserveSig] int GetCount(out uint cProps);
+            [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+            [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+            [PreserveSig] int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+            [PreserveSig] int Commit();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROPERTYKEY
+        {
+            public Guid fmtid;
+            public uint pid;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROPVARIANT
+        {
+            public ushort vt;
+            public ushort wReserved1;
+            public ushort wReserved2;
+            public ushort wReserved3;
+            public IntPtr ptr;
+            public IntPtr ptr2;
+        }
+
+        /// <summary>读取窗口的 AppUserModelID（与 biomes 的 QueryWindowAumid 相同：SHGetPropertyStoreForWindow + PKEY_AppUserModel_ID）。</summary>
+        public static string GetAumidForWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return "";
+            IPropertyStore store = null;
+            try
+            {
+                var iid = PropertyStoreIid;
+                int hr = SHGetPropertyStoreForWindow(hwnd, ref iid, out store);
+                if (hr < 0 || store == null) return "";
+                var key = new PROPERTYKEY { fmtid = AppUserModelIdFmtid, pid = AppUserModelIdPid };
+                PROPVARIANT value;
+                hr = store.GetValue(ref key, out value);
+                if (hr < 0) return "";
+                try
+                {
+                    if (value.vt == 31 && value.ptr != IntPtr.Zero)
+                    {
+                        var text = Marshal.PtrToStringUni(value.ptr);
+                        return text ?? "";
+                    }
+                    return "";
+                }
+                finally
+                {
+                    try { PropVariantClear(ref value); } catch { }
+                }
+            }
+            catch { return ""; }
+            finally
+            {
+                if (store != null)
+                {
+                    try { Marshal.ReleaseComObject(store); } catch { }
+                }
+            }
+        }
+
+        public static string GetAumidForProcess(int processId)
+        {
+            if (processId <= 0) return "";
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                handle = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+                if (handle == IntPtr.Zero) return "";
+                return ReadAumidFromHandle(handle);
+            }
+            catch { return ""; }
+            finally
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    try { CloseHandle(handle); } catch { }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 解析 ApplicationFrameHost 窗口里真正承载的应用：枚举可见子窗口，找到属于独立进程且带 AUMID 的那个。
+        /// 找不到子进程窗口时，退而使用外层窗口的 AUMID（激活与匹配仍可用）。
+        /// </summary>
+        public static AppIdentity ResolveHostedApp(IntPtr hwnd, string windowAumid)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(windowAumid)) windowAumid = GetAumidForWindow(hwnd);
+                uint hostPid;
+                Native.GetWindowThreadProcessId(hwnd, out hostPid);
+                AppIdentity found = null;
+                Native.EnumChildWindows(hwnd, (child, lparam) =>
+                {
+                    if (found != null) return false;
+                    if (!Native.IsWindowVisible(child)) return true;
+                    uint pid;
+                    Native.GetWindowThreadProcessId(child, out pid);
+                    if (pid == 0 || pid == hostPid) return true;
+                    var childAumid = GetAumidForProcess((int)pid);
+                    if (!IsValidAumid(childAumid)) return true;
+                    if (IsValidAumid(windowAumid) && !EqualsIgnoreCase(childAumid, windowAumid)) return true;
+                    string name = "";
+                    try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                    found = new AppIdentity
+                    {
+                        ProcessId = (int)pid,
+                        ProcessName = name,
+                        ExePath = WindowTools.GetProcessPath((int)pid),
+                        Aumid = childAumid
+                    };
+                    return false;
+                }, IntPtr.Zero);
+                if (found != null) return found;
+                if (IsValidAumid(windowAumid))
+                {
+                    return new AppIdentity { ProcessId = 0, ProcessName = "", ExePath = "", Aumid = windowAumid };
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static List<string> ReadManifestAppIds(string packageRoot)
+        {
+            var ids = new List<string>();
+            try
+            {
+                var manifestPath = Path.Combine(packageRoot, "AppxManifest.xml");
+                if (!File.Exists(manifestPath)) return ids;
+                var xml = File.ReadAllText(manifestPath, Encoding.UTF8);
+                foreach (Match match in Regex.Matches(xml, "<Application\\b[^>]*\\bId\\s*=\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase))
+                {
+                    var id = match.Groups[1].Value;
+                    if (!string.IsNullOrWhiteSpace(id) && !ids.Any(x => EqualsIgnoreCase(x, id))) ids.Add(id);
+                }
+            }
+            catch { }
+            return ids;
+        }
+
+        /// <summary>从 WindowsApps 下的包路径推出包族名（PackageFamilyName）与包根目录。</summary>
+        private static bool TryGetPackageFamilyName(string path, out string packageFamilyName, out string packageRoot)
+        {
+            packageFamilyName = "";
+            packageRoot = "";
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path)) return false;
+                var marker = "\\WindowsApps\\";
+                var markerIndex = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (markerIndex < 0) return false;
+                var start = markerIndex + marker.Length;
+                var end = path.IndexOf('\\', start);
+                var folder = end < 0 ? path.Substring(start) : path.Substring(start, end - start);
+                if (folder.Length == 0) return false;
+                var hashSep = folder.LastIndexOf("__", StringComparison.Ordinal);
+                if (hashSep < 0 || hashSep + 2 >= folder.Length) return false;
+                var left = folder.Substring(0, hashSep);
+                var archSep = left.LastIndexOf('_');
+                if (archSep < 0) return false;
+                left = left.Substring(0, archSep);
+                var verSep = left.LastIndexOf('_');
+                if (verSep <= 0) return false;
+                packageFamilyName = left.Substring(0, verSep) + "_" + folder.Substring(hashSep + 2);
+                packageRoot = path.Substring(0, start) + folder;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static string GuessAumidFromPackagedPath(string path, string appIdHint)
+        {
+            string pfn, root;
+            if (!TryGetPackageFamilyName(path, out pfn, out root)) return "";
+            var ids = ReadManifestAppIds(root);
+            var appId = ids.Count > 0 ? ids[0] : "";
+            if (string.IsNullOrWhiteSpace(appId))
+            {
+                appId = (appIdHint ?? "").Trim();
+                if (appId.Length == 0 || EqualsIgnoreCase(appId, "App"))
+                {
+                    var exe = Path.GetFileName(path ?? "");
+                    if (EqualsIgnoreCase(exe, "Spotify.exe")) appId = "Spotify";
+                    else
+                    {
+                        appId = exe;
+                        var dot = appId.LastIndexOf('.');
+                        if (dot > 0) appId = appId.Substring(0, dot);
+                    }
+                }
+            }
+            if (string.IsNullOrWhiteSpace(appId)) appId = "App";
+            return pfn + "!" + appId;
+        }
+
+        /// <summary>列出可能的 AUMID：优先保存时记录的，其次按包清单与 exe 名推导。</summary>
+        public static List<string> ResolveAumidCandidates(LayoutItem item)
+        {
+            var result = new List<string>();
+            if (item == null) return result;
+            Action<string> add = delegate(string value)
+            {
+                if (!IsValidAumid(value)) return;
+                if (result.Any(x => EqualsIgnoreCase(x, value))) return;
+                result.Add(value);
+            };
+
+            add(item.Aumid);
+            if (IsPackagedAppPath(item.ExePath))
+            {
+                string pfn, root;
+                if (TryGetPackageFamilyName(item.ExePath, out pfn, out root))
+                {
+                    foreach (var manifestId in ReadManifestAppIds(root)) add(pfn + "!" + manifestId);
+                    var exeName = string.IsNullOrWhiteSpace(item.ProcessName) ? Path.GetFileName(item.ExePath) : item.ProcessName;
+                    var stem = exeName ?? "";
+                    var dot = stem.LastIndexOf('.');
+                    if (dot > 0) stem = stem.Substring(0, dot);
+                    add(pfn + "!" + stem);
+                    add(pfn + "!App");
+                }
+            }
+            return result;
+        }
+
+        private static bool TryActivateWithCom(string aumid, out uint processId)
+        {
+            processId = 0;
+            object comObject = null;
+            try
+            {
+                comObject = new ApplicationActivationManager();
+                var manager = comObject as IApplicationActivationManager;
+                if (manager == null) return false;
+                int hr = manager.ActivateApplication(aumid, null, 0, out processId);
+                return hr >= 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (comObject != null)
+                {
+                    try { Marshal.ReleaseComObject(comObject); } catch { }
+                }
+            }
+        }
+
+        private static bool ActivateViaAppsFolder(string aumid)
+        {
+            if (!IsValidAumid(aumid)) return false;
+            try
+            {
+                var info = new SHELLEXECUTEINFO();
+                info.cbSize = Marshal.SizeOf(typeof(SHELLEXECUTEINFO));
+                info.fMask = SeeMaskFlagNoUI | SeeMaskNoCloseProcess;
+                info.lpVerb = "open";
+                info.lpFile = "shell:AppsFolder\\" + aumid;
+                info.nShow = SwShowNormal;
+                if (!ShellExecuteEx(ref info)) return false;
+                if (info.hProcess != IntPtr.Zero) CloseHandle(info.hProcess);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static bool LaunchPackagedApp(string aumid)
+        {
+            if (!IsValidAumid(aumid)) return false;
+            uint pid;
+            if (TryActivateWithCom(aumid, out pid)) return true;
+            return ActivateViaAppsFolder(aumid);
+        }
+
+        public static bool LaunchPackagedAppForItem(LayoutItem item, out string error)
+        {
+            error = null;
+            var candidates = ResolveAumidCandidates(item);
+            if (candidates.Count == 0)
+            {
+                error = "没有可用的应用标识（AUMID），请在应用打开时重新保存这个布局";
+                return false;
+            }
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                uint pid;
+                if (TryActivateWithCom(candidates[i], out pid)) return true;
+            }
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (ActivateViaAppsFolder(candidates[i])) return true;
+            }
+            error = "无法启动应用（AUMID: " + candidates[0] + "）";
+            return false;
+        }
+
+        // ───────────── Obsidian 仓库链接 ─────────────
+
+        public static bool IsObsidianExe(string exeOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(exeOrPath)) return false;
+            try { return EqualsIgnoreCase(Path.GetFileName(exeOrPath.Trim()), "Obsidian.exe"); }
+            catch { return false; }
+        }
+
+        public static bool IsObsidianApp(string exeOrPath, string processName)
+        {
+            return IsObsidianExe(exeOrPath) || EqualsIgnoreCase(processName, "obsidian");
+        }
+
+        private static string UnescapeJson(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            return Regex.Replace(value, "\\\\(u[0-9a-fA-F]{4}|.)", delegate(Match m)
+            {
+                var token = m.Groups[1].Value;
+                if (token.Length > 1 && token[0] == 'u') return ((char)Convert.ToInt32(token.Substring(1), 16)).ToString();
+                switch (token)
+                {
+                    case "n": return "\n";
+                    case "r": return "\r";
+                    case "t": return "\t";
+                    default: return token;
+                }
+            });
+        }
+
+        private static List<ObsidianVaultInfo> LoadObsidianVaults()
+        {
+            var vaults = new List<ObsidianVaultInfo>();
+            try
+            {
+                var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                var configPath = Path.Combine(appData, "obsidian", "obsidian.json");
+                if (!File.Exists(configPath)) return vaults;
+                var json = File.ReadAllText(configPath, Encoding.UTF8);
+                var vaultsMatch = Regex.Match(json, "\"vaults\"\\s*:\\s*\\{(.*)\\}", RegexOptions.Singleline);
+                if (!vaultsMatch.Success) return vaults;
+                var body = vaultsMatch.Groups[1].Value;
+                foreach (Match entry in Regex.Matches(body, "\"([^\"]+)\"\\s*:\\s*\\{([^{}]*)\\}", RegexOptions.Singleline))
+                {
+                    var id = UnescapeJson(entry.Groups[1].Value);
+                    var obj = entry.Groups[2].Value;
+                    var pathMatch = Regex.Match(obj, "\"path\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                    if (!pathMatch.Success) continue;
+                    var vault = new ObsidianVaultInfo { Id = id, Path = UnescapeJson(pathMatch.Groups[1].Value) };
+                    var tsMatch = Regex.Match(obj, "\"ts\"\\s*:\\s*(\\d+)");
+                    long ts;
+                    if (tsMatch.Success && long.TryParse(tsMatch.Groups[1].Value, out ts)) vault.Ts = ts;
+                    vault.Open = Regex.IsMatch(obj, "\"open\"\\s*:\\s*true");
+                    try { vault.Name = Path.GetFileName(vault.Path.TrimEnd('\\', '/')); } catch { vault.Name = ""; }
+                    if (vault.Id.Length > 0) vaults.Add(vault);
+                }
+                vaults = vaults.OrderByDescending(v => v.Ts).ToList();
+            }
+            catch { }
+            return vaults;
+        }
+
+        private static bool LooksLikeObsidianAppLabel(string value)
+        {
+            var lower = (value ?? "").Trim().ToLowerInvariant();
+            if (lower == "obsidian") return true;
+            if (lower.StartsWith("obsidian ", StringComparison.Ordinal))
+            {
+                var rest = lower.Substring(9).Trim();
+                if (rest.Length == 0) return true;
+                return rest.All(c => char.IsDigit(c) || c == '.');
+            }
+            return false;
+        }
+
+        private static string StripObsidianAppSuffix(string title)
+        {
+            title = (title ?? "").Trim();
+            var lower = title.ToLowerInvariant();
+            var marker = " - obsidian";
+            var pos = lower.LastIndexOf(marker, StringComparison.Ordinal);
+            if (pos < 0) return title;
+            var after = lower.Substring(pos + marker.Length);
+            if (after.Length == 0 || after[0] == ' ')
+            {
+                var rest = after.Trim();
+                if (rest.Length == 0 || rest.All(c => char.IsDigit(c) || c == '.'))
+                    return title.Substring(0, pos).Trim();
+            }
+            return title;
+        }
+
+        private static string ExtractVaultCandidateFromTitle(string windowTitle)
+        {
+            var core = StripObsidianAppSuffix(windowTitle);
+            if (core.Length == 0) return "";
+            var dash = core.LastIndexOf(" - ", StringComparison.Ordinal);
+            if (dash >= 0 && dash + 3 < core.Length) return core.Substring(dash + 3).Trim();
+            return core.Trim();
+        }
+
+        private static string UriFromVault(ObsidianVaultInfo vault)
+        {
+            if (vault == null) return "";
+            if (!string.IsNullOrEmpty(vault.Id)) return "obsidian://open?vault=" + Uri.EscapeDataString(vault.Id);
+            if (!string.IsNullOrEmpty(vault.Name)) return "obsidian://open?vault=" + Uri.EscapeDataString(vault.Name);
+            return "";
+        }
+
+        private static string ExtractVaultParam(string uri)
+        {
+            if (string.IsNullOrEmpty(uri)) return "";
+            var key = "vault=";
+            var pos = uri.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+            if (pos < 0) return "";
+            var start = pos + key.Length;
+            var end = uri.IndexOf('&', start);
+            var raw = end < 0 ? uri.Substring(start) : uri.Substring(start, end - start);
+            try { return Uri.UnescapeDataString(raw.Replace("+", " ")).Trim(); }
+            catch { return raw.Trim(); }
+        }
+
+        private static bool VaultParamIsKnown(string vaultParam, List<ObsidianVaultInfo> vaults)
+        {
+            if (string.IsNullOrWhiteSpace(vaultParam) || LooksLikeObsidianAppLabel(vaultParam)) return false;
+            for (int i = 0; i < vaults.Count; i++)
+            {
+                if (EqualsIgnoreCase(vaultParam, vaults[i].Id) || EqualsIgnoreCase(vaultParam, vaults[i].Name)) return true;
+            }
+            return false;
+        }
+
+        private static string MatchVaultUriFromTitle(string windowTitle, List<ObsidianVaultInfo> vaults)
+        {
+            if (string.IsNullOrWhiteSpace(windowTitle)) return "";
+            if (vaults == null) vaults = new List<ObsidianVaultInfo>();
+            if (vaults.Count == 0)
+            {
+                var candidateOnly = ExtractVaultCandidateFromTitle(windowTitle);
+                if (candidateOnly.Length > 0 && !LooksLikeObsidianAppLabel(candidateOnly))
+                    return "obsidian://open?vault=" + Uri.EscapeDataString(candidateOnly);
+                return "";
+            }
+
+            // 优先匹配已注册仓库：先去掉标题末尾的 "- Obsidian 1.x" 应用后缀，
+            // 避免仓库名恰好叫 Obsidian 时误把应用名当仓库名（最长匹配优先）
+            var titleCore = StripObsidianAppSuffix(windowTitle);
+            ObsidianVaultInfo best = null;
+            var bestLen = 0;
+            for (int i = 0; i < vaults.Count; i++)
+            {
+                var v = vaults[i];
+                if (string.IsNullOrEmpty(v.Name)) continue;
+                if (ContainsIgnoreCase(titleCore, v.Name) && v.Name.Length > bestLen)
+                {
+                    best = v;
+                    bestLen = v.Name.Length;
+                }
+            }
+            if (best != null) return UriFromVault(best);
+
+            var candidate = ExtractVaultCandidateFromTitle(windowTitle);
+            if (candidate.Length > 0 && !LooksLikeObsidianAppLabel(candidate))
+            {
+                for (int i = 0; i < vaults.Count; i++)
+                {
+                    if (EqualsIgnoreCase(candidate, vaults[i].Name) || EqualsIgnoreCase(candidate, vaults[i].Id))
+                        return UriFromVault(vaults[i]);
+                }
+                return "obsidian://open?vault=" + Uri.EscapeDataString(candidate);
+            }
+
+            // 兜底：当前打开的仓库，其次最近使用的仓库
+            for (int i = 0; i < vaults.Count; i++)
+            {
+                if (vaults[i].Open && Directory.Exists(vaults[i].Path)) return UriFromVault(vaults[i]);
+            }
+            for (int i = 0; i < vaults.Count; i++)
+            {
+                if (Directory.Exists(vaults[i].Path)) return UriFromVault(vaults[i]);
+            }
+            if (vaults.Count > 0) return UriFromVault(vaults[0]);
+            return "";
+        }
+
+        /// <summary>按窗口标题生成 Obsidian 仓库链接（保存布局时记录）。</summary>
+        public static string BuildObsidianLaunchUri(string windowTitle)
+        {
+            if (string.IsNullOrWhiteSpace(windowTitle)) return null;
+            var uri = MatchVaultUriFromTitle(windowTitle, LoadObsidianVaults());
+            return string.IsNullOrWhiteSpace(uri) ? null : uri;
+        }
+
+        /// <summary>恢复时决定用哪个 Obsidian 仓库链接：优先验证保存的链接，其次按标题重算。</summary>
+        public static string ResolveObsidianLaunchUri(LayoutItem item)
+        {
+            if (item == null) return "";
+            var vaults = LoadObsidianVaults();
+            if (!string.IsNullOrWhiteSpace(item.LaunchUri))
+            {
+                var param = ExtractVaultParam(item.LaunchUri);
+                if (VaultParamIsKnown(param, vaults)) return item.LaunchUri;
+                // 旧版错误链接（把“Obsidian 1.13.6”当仓库名）忽略；配置为空时保留原链接
+                if (!string.IsNullOrWhiteSpace(param) && !LooksLikeObsidianAppLabel(param) && vaults.Count == 0)
+                    return item.LaunchUri;
+            }
+            if (!string.IsNullOrWhiteSpace(item.Title))
+            {
+                var built = MatchVaultUriFromTitle(item.Title, vaults);
+                if (built.Length > 0) return built;
+            }
+            for (int i = 0; i < vaults.Count; i++)
+            {
+                if (vaults[i].Open && Directory.Exists(vaults[i].Path)) return UriFromVault(vaults[i]);
+            }
+            for (int i = 0; i < vaults.Count; i++)
+            {
+                if (Directory.Exists(vaults[i].Path)) return UriFromVault(vaults[i]);
+            }
+            return "";
+        }
+
+        public static bool LaunchObsidianWithUri(string launchUri, string preferredExe, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(launchUri))
+            {
+                error = "没有可用的 Obsidian 仓库链接";
+                return false;
+            }
+            var exe = "";
+            if (IsObsidianExe(preferredExe) && File.Exists(preferredExe)) exe = preferredExe;
+            if (exe.Length == 0)
+            {
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var candidates = new List<string>
+                {
+                    Path.Combine(local, "Programs", "Obsidian", "Obsidian.exe"),
+                    Path.Combine(local, "Obsidian", "Obsidian.exe")
+                };
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    if (File.Exists(candidates[i])) { exe = candidates[i]; break; }
+                }
+            }
+            if (exe.Length == 0)
+            {
+                error = "找不到 Obsidian 程序（%LocalAppData%\\Programs\\Obsidian\\Obsidian.exe）";
+                return false;
+            }
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "\"" + launchUri + "\"",
+                    UseShellExecute = false,
+                    WorkingDirectory = Path.GetDirectoryName(exe) ?? ""
+                };
+                Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "启动 Obsidian 失败: " + ex.Message;
+                return false;
+            }
+        }
+
+        // ───────────── 慢启动应用 ─────────────
+
+        /// <summary>Electron / Chromium 宿主启动慢、窗口出现晚，需要多等一会儿。</summary>
+        public static bool IsFragileElectronHost(string exeOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(exeOrPath)) return false;
+            string name;
+            try { name = Path.GetFileName(exeOrPath.Trim()); } catch { return false; }
+            var fragile = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "notion.exe", "obsidian.exe", "code.exe", "cursor.exe", "discord.exe",
+                "slack.exe", "spotify.exe", "ms-teams.exe", "teams.exe", "figma.exe",
+                "whatsapp.exe", "localsend_app.exe"
+            };
+            return fragile.Contains(name);
+        }
+
+        public static int LaunchWaitTimeoutMs(LayoutItem item, string exePath, bool packaged)
+        {
+            // biomes 最多会等两分钟；这里保持耐心又不至于拖慢恢复：普通程序 15 秒，Store / Electron 慢启动 30 秒
+            if (packaged || IsFragileElectronHost(exePath)) return 30000;
+            return 15000;
+        }
+    }
+
     public static class Native
     {
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -4185,6 +5012,9 @@ namespace WindowLayoutLauncher
 
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -7172,9 +8002,11 @@ namespace WindowLayoutLauncher
             RestoreLayout(selected);
         }
 
+        private bool restoring;
+
         private void RestoreLayout(LayoutSummary selected)
         {
-            if (selected == null) return;
+            if (selected == null || restoring) return;
             var health = manager.CheckHealth(selected);
             var visibleIssues = health.Issues
                 .Where(x => !string.Equals(x.Level, "info", StringComparison.OrdinalIgnoreCase))
@@ -7197,19 +8029,31 @@ namespace WindowLayoutLauncher
             }
 
             statusLabel.Text = "正在恢复：" + selected.Name;
-            Refresh();
-            var sw = Stopwatch.StartNew();
-            var result = manager.Restore(selected.Name);
-            sw.Stop();
+            statusLabel.Refresh();
+            restoring = true;
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                var result = manager.Restore(selected.Name, message =>
+                {
+                    statusLabel.Text = message;
+                    statusLabel.Refresh();
+                });
+                sw.Stop();
 
-            if (result.Failed > 0 && result.FailDetails != null && result.FailDetails.Count > 0)
-            {
-                statusLabel.Text = result.Message + "，用时 " + sw.Elapsed.TotalSeconds.ToString("0.0") + " 秒。详情已写入日志。";
-                NotificationToastForm.ShowRestoreResult(result);
+                if (result.Failed > 0 && result.FailDetails != null && result.FailDetails.Count > 0)
+                {
+                    statusLabel.Text = result.Message + "，用时 " + sw.Elapsed.TotalSeconds.ToString("0.0") + " 秒。详情已写入日志。";
+                    NotificationToastForm.ShowRestoreResult(result);
+                }
+                else
+                {
+                    statusLabel.Text = result.Message + "，用时 " + sw.Elapsed.TotalSeconds.ToString("0.0") + " 秒。";
+                }
             }
-            else
+            finally
             {
-                statusLabel.Text = result.Message + "，用时 " + sw.Elapsed.TotalSeconds.ToString("0.0") + " 秒。";
+                restoring = false;
             }
         }
 
