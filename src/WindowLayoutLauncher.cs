@@ -4767,7 +4767,7 @@ namespace WindowLayoutLauncher
         {
             if (container == null) return null;
             var buttons = container.FindAll(WA.TreeScope.Descendants, WA.Condition.TrueCondition);
-            WA.AutomationElement loose = null;
+            var loose = new List<WA.AutomationElement>();
             foreach (WA.AutomationElement el in buttons)
             {
                 var name = (el.Current.Name ?? "").Trim();
@@ -4775,10 +4775,30 @@ namespace WindowLayoutLauncher
                 var cls = el.Current.ClassName ?? "";
                 // 排除任务栏上的窗口按钮（"QQ - 1 个运行窗口"这种）
                 if (cls.IndexOf("TaskListButton", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                // 精确 / 前缀命中直接采用，立即返回
                 if (MatchesIconName(name, processName, title)) return el;
-                if (loose == null && ContainsIconName(name, processName, title)) loose = el;
+                if (ContainsIconName(name, processName, title)) loose.Add(el);
             }
-            return loose;
+            if (loose.Count == 0) return null;
+            if (loose.Count == 1) return loose[0];
+            // 同名应用可能有多个相似图标（如国内版"WorkBuddy"与国际版"WorkBuddy AI"，两者都 Contains "WorkBuddy"）：
+            // 宽松命中择优——图标名精确等于布局标题的优先，其次取名字更短的（去掉修饰词的图标名更可能是主图标）。
+            var tt = (title ?? "").Trim();
+            WA.AutomationElement best = null;
+            int bestScore = int.MaxValue;
+            int bestLen = int.MaxValue;
+            foreach (var el in loose)
+            {
+                var name = (el.Current.Name ?? "").Trim();
+                int score = (tt.Length > 1 && string.Equals(name, tt, StringComparison.OrdinalIgnoreCase)) ? 0 : 1;
+                if (score < bestScore || (score == bestScore && name.Length < bestLen))
+                {
+                    best = el;
+                    bestScore = score;
+                    bestLen = name.Length;
+                }
+            }
+            return best;
         }
 
         private static bool MatchesIconName(string name, string processName, string title)
