@@ -7652,7 +7652,9 @@ namespace WindowLayoutLauncher
             quickPanelTriggerText = trigger == "未设置" ? "" : trigger;
             if (trayPanelItem != null)
             {
-                trayPanelItem.Text = trigger == "未设置" ? "打开快捷布局面板" : "打开快捷布局面板（" + trigger + "）";
+                // 菜单宽度由最长的项决定：触发方式放悬浮提示，不撑宽整个菜单
+                trayPanelItem.Text = "打开快捷布局面板";
+                trayPanelItem.ToolTipText = trigger == "未设置" ? "" : "触发方式：" + trigger;
             }
         }
 
@@ -8143,6 +8145,8 @@ namespace WindowLayoutLauncher
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += (s, e) => ShowMainWindow();
+            // 每次右键打开菜单时重建：布局列表从磁盘现读，刚删掉的布局不会残留
+            trayMenu.Opening += (s, e) => RebuildTrayMenu();
             RebuildTrayMenu();
         }
 
@@ -8159,7 +8163,7 @@ namespace WindowLayoutLauncher
             foreach (var layout in layouts)
             {
                 var captured = layout;
-                trayMenu.Items.Add("开始" + (string.IsNullOrWhiteSpace(captured.TaskMode) ? captured.Name : captured.TaskMode) + "  ·  " + captured.Name,
+                trayMenu.Items.Add("开始" + (string.IsNullOrWhiteSpace(captured.TaskMode) ? captured.Name : captured.TaskMode) + " · " + captured.Name,
                     null, (s, e) => RestoreLayout(captured));
             }
             if (layouts.Count == 0)
