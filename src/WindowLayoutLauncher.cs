@@ -39,6 +39,14 @@ namespace WindowLayoutLauncher
             }
         }
 
+        /// <summary>命令行里用 * 表示“任意进程”，用 - 表示“留空”。</summary>
+        private static string CliExclusionValue(string value)
+        {
+            var text = (value ?? "").Trim();
+            if (text == "*" || text == "-") return "";
+            return text;
+        }
+
         static void Main(string[] args)
         {
             try
@@ -79,7 +87,97 @@ namespace WindowLayoutLauncher
                             if (item.Kind == "browser" || item.Kind == "web") browsers++;
                         }
                     }
-                    WriteCliLog(logDir, "save \"" + args[1] + "\" items=" + (saved != null ? saved.Items.Count : 0) + " browsers=" + browsers + "  " + BrowserProbe.LastTiming);
+                    WriteCliLog(logDir, "save \"" + args[1] + "\" items=" + (saved != null ? saved.Items.Count : 0) + " browsers=" + browsers + " excluded=" + manager.LastExcludedCount + "  " + BrowserProbe.LastTiming);
+                    return;
+                }
+                if (args.Length >= 1 && string.Equals(args[0], "--exclude-list", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rules = manager.GetExcludedWindows();
+                    var lines = new List<string>();
+                    for (int i = 0; i < rules.Count; i++)
+                    {
+                        lines.Add((i + 1) + "." + WindowExclusions.Describe(rules[i]));
+                    }
+                    WriteCliLog(logDir, "exclude-list count=" + rules.Count + (lines.Count > 0 ? " | " + string.Join(" ; ", lines.ToArray()) : ""));
+                    return;
+                }
+                if (args.Length >= 2 && string.Equals(args[0], "--exclude-add", StringComparison.OrdinalIgnoreCase))
+                {
+                    var process = CliExclusionValue(args[1]);
+                    var keyword = args.Length >= 3 ? CliExclusionValue(args[2]) : "";
+                    var exePath = args.Length >= 4 ? CliExclusionValue(args[3]) : "";
+                    var rule = WindowExclusions.Create(process, keyword, exePath);
+                    if (!WindowExclusions.HasCriteria(rule))
+                    {
+                        WriteCliLog(logDir, "exclude-add failed: 需要至少一个条件（进程名、标题关键词或程序路径）");
+                        return;
+                    }
+                    var rules = manager.GetExcludedWindows();
+                    if (rules.Any(r => WindowExclusions.SameRule(r, rule)))
+                    {
+                        WriteCliLog(logDir, "exclude-add skipped(duplicate) " + WindowExclusions.Describe(rule));
+                        return;
+                    }
+                    rules.Add(rule);
+                    manager.SaveExcludedWindows(rules);
+                    WriteCliLog(logDir, "exclude-add " + WindowExclusions.Describe(rule) + " total=" + rules.Count);
+                    return;
+                }
+                if (args.Length >= 2 && string.Equals(args[0], "--exclude-remove", StringComparison.OrdinalIgnoreCase))
+                {
+                    var processArg = (args[1] ?? "").Trim();
+                    var removeAnyProcess = processArg == "*";
+                    var process = removeAnyProcess ? "" : CliExclusionValue(processArg);
+                    var filterByKeyword = args.Length >= 3 && (args[2] ?? "").Trim() != "-";
+                    var keyword = filterByKeyword ? (args[2] ?? "").Trim() : "";
+                    var rules = manager.GetExcludedWindows();
+                    var removed = rules.RemoveAll(r =>
+                        (removeAnyProcess || string.Equals(WindowExclusions.NormalizeProcess(r.ProcessName), WindowExclusions.NormalizeProcess(process), StringComparison.OrdinalIgnoreCase)) &&
+                        (!filterByKeyword || string.Equals((r.TitleKeyword ?? "").Trim(), keyword, StringComparison.OrdinalIgnoreCase)));
+                    if (removed > 0)
+                    {
+                        manager.SaveExcludedWindows(rules);
+                    }
+                    WriteCliLog(logDir, "exclude-remove process=" + (removeAnyProcess ? "*" : process) + " keyword=" + (filterByKeyword ? keyword : "*") + " removed=" + removed + " total=" + rules.Count);
+                    return;
+                }
+                if (args.Length >= 1 && string.Equals(args[0], "--exclude-clear", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rules = manager.GetExcludedWindows();
+                    manager.SaveExcludedWindows(new List<WindowExclusionRule>());
+                    WriteCliLog(logDir, "exclude-clear removed=" + rules.Count);
+                    return;
+                }
+                if (args.Length >= 3 && string.Equals(args[0], "--set-hotkey", StringComparison.OrdinalIgnoreCase))
+                {
+                    var layoutName = args[1];
+                    var value = (args[2] ?? "").Trim();
+                    if (value == "-" || value.Length == 0) value = null;
+                    var summary = manager.GetLayouts().FirstOrDefault(x => string.Equals(x.Name, layoutName, StringComparison.OrdinalIgnoreCase));
+                    if (summary == null)
+                    {
+                        WriteCliLog(logDir, "set-hotkey failed: layout not found \"" + layoutName + "\"");
+                        return;
+                    }
+                    if (value != null)
+                    {
+                        uint modifiers, vk;
+                        if (!HotkeyUtil.TryParse(value, out modifiers, out vk))
+                        {
+                            WriteCliLog(logDir, "set-hotkey failed: invalid hotkey \"" + value + "\"");
+                            return;
+                        }
+                        value = HotkeyUtil.Normalize(value);
+                    }
+                    var layout = manager.GetLayout(summary);
+                    if (layout == null)
+                    {
+                        WriteCliLog(logDir, "set-hotkey failed: cannot read layout \"" + layoutName + "\"");
+                        return;
+                    }
+                    layout.Hotkey = value;
+                    manager.SaveLayout(summary.Name, layout);
+                    WriteCliLog(logDir, "set-hotkey \"" + summary.Name + "\" hotkey=" + (value ?? "(none)"));
                     return;
                 }
                 if (args.Length >= 2 && string.Equals(args[0], "--restore", StringComparison.OrdinalIgnoreCase))
@@ -190,6 +288,10 @@ namespace WindowLayoutLauncher
 
         [DataMember(Name = "saved_at")]
         public string SavedAt { get; set; }
+
+        /// <summary>该布局的全局快捷键（如 Ctrl+Alt+1）；为空表示未设置。</summary>
+        [DataMember(Name = "hotkey", EmitDefaultValue = false)]
+        public string Hotkey { get; set; }
 
         [DataMember(Name = "items")]
         public List<LayoutItem> Items { get; set; }
@@ -321,6 +423,7 @@ namespace WindowLayoutLauncher
         public string SavedAt { get; set; }
         public int Count { get; set; }
         public string TaskMode { get; set; }
+        public string Hotkey { get; set; }
         public List<LayoutItem> Items { get; set; }
         public List<SavedScreen> Screens { get; set; }
         public string Display
@@ -368,17 +471,417 @@ namespace WindowLayoutLauncher
         public int H { get; set; }
     }
 
+    /// <summary>一条“不保存的窗口”规则：保存布局时命中规则的窗口会被跳过；删除规则后恢复正常保存。</summary>
+    [DataContract]
+    public class WindowExclusionRule
+    {
+        [DataMember(Name = "process_name", EmitDefaultValue = false)]
+        public string ProcessName { get; set; }
+
+        [DataMember(Name = "title_keyword", EmitDefaultValue = false)]
+        public string TitleKeyword { get; set; }
+
+        [DataMember(Name = "exe_path", EmitDefaultValue = false)]
+        public string ExePath { get; set; }
+
+        /// <summary>界面展示用文本（不参与序列化）。</summary>
+        public string Display
+        {
+            get { return WindowExclusions.Describe(this); }
+        }
+    }
+
+    [DataContract]
+    public class WindowExclusionConfig
+    {
+        [DataMember(Name = "format_version")]
+        public int FormatVersion { get; set; }
+
+        [DataMember(Name = "rules")]
+        public List<WindowExclusionRule> Rules { get; set; }
+    }
+
+    public static class WindowExclusions
+    {
+        public const int CurrentFormatVersion = 1;
+
+        public static string NormalizeProcess(string processName)
+        {
+            var value = (processName ?? "").Trim();
+            if (value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                value = value.Substring(0, value.Length - 4);
+            }
+            return value;
+        }
+
+        public static WindowExclusionRule Create(string processName, string titleKeyword, string exePath)
+        {
+            return new WindowExclusionRule
+            {
+                ProcessName = NullIfBlank(NormalizeProcess(processName)),
+                TitleKeyword = NullIfBlank(titleKeyword),
+                ExePath = NullIfBlank(exePath)
+            };
+        }
+
+        public static bool HasCriteria(WindowExclusionRule rule)
+        {
+            if (rule == null) return false;
+            return NormalizeProcess(rule.ProcessName).Length > 0 ||
+                   !string.IsNullOrWhiteSpace(rule.TitleKeyword) ||
+                   !string.IsNullOrWhiteSpace(rule.ExePath);
+        }
+
+        public static bool SameRule(WindowExclusionRule a, WindowExclusionRule b)
+        {
+            if (a == null || b == null) return false;
+            return string.Equals(NormalizeProcess(a.ProcessName), NormalizeProcess(b.ProcessName), StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals((a.TitleKeyword ?? "").Trim(), (b.TitleKeyword ?? "").Trim(), StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(NormalizePath(a.ExePath), NormalizePath(b.ExePath), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>规则里填写的条件需全部满足；留空的条件表示不限。至少需要一项条件。</summary>
+        public static bool Matches(WindowExclusionRule rule, string processName, string title, string exePath, string extraText)
+        {
+            if (rule == null || !HasCriteria(rule)) return false;
+
+            var ruleProcess = NormalizeProcess(rule.ProcessName);
+            if (ruleProcess.Length > 0 &&
+                !string.Equals(ruleProcess, NormalizeProcess(processName), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var ruleExe = (rule.ExePath ?? "").Trim();
+            if (ruleExe.Length > 0)
+            {
+                if (string.IsNullOrWhiteSpace(exePath)) return false;
+                if (!string.Equals(NormalizePath(ruleExe), NormalizePath(exePath), StringComparison.OrdinalIgnoreCase)) return false;
+            }
+
+            var keyword = (rule.TitleKeyword ?? "").Trim();
+            if (keyword.Length > 0)
+            {
+                // 标题或补充文本（资源管理器文件夹路径）任意一处包含关键词即可
+                if (!ContainsText(title, keyword) && !ContainsText(extraText, keyword)) return false;
+            }
+            return true;
+        }
+
+        public static bool IsExcluded(List<WindowExclusionRule> rules, string processName, string title, string exePath, string extraText)
+        {
+            if (rules == null || rules.Count == 0) return false;
+            for (int i = 0; i < rules.Count; i++)
+            {
+                if (Matches(rules[i], processName, title, exePath, extraText)) return true;
+            }
+            return false;
+        }
+
+        public static string Describe(WindowExclusionRule rule)
+        {
+            if (rule == null) return "";
+            var parts = new List<string>();
+            var process = NormalizeProcess(rule.ProcessName);
+            parts.Add(process.Length > 0 ? process : "任意进程");
+            var keyword = (rule.TitleKeyword ?? "").Trim();
+            if (keyword.Length > 0) parts.Add("标题/路径含「" + keyword + "」");
+            var exe = (rule.ExePath ?? "").Trim();
+            if (exe.Length > 0) parts.Add("程序：" + exe);
+            return string.Join("  ·  ", parts.ToArray());
+        }
+
+        private static string NullIfBlank(string value)
+        {
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
+        private static string NormalizePath(string path)
+        {
+            var value = (path ?? "").Trim();
+            if (value.Length == 0) return "";
+            try { return System.IO.Path.GetFullPath(value).TrimEnd('\\'); }
+            catch { return value.TrimEnd('\\'); }
+        }
+
+        private static bool ContainsText(string text, string value)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(value)) return false;
+            return text.IndexOf(value, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+    }
+
+    /// <summary>全局快捷键的解析、格式化与校验，文本形式如 Ctrl+Alt+1、F9。</summary>
+    public static class HotkeyUtil
+    {
+        public const uint ModAlt = 0x0001;
+        public const uint ModControl = 0x0002;
+        public const uint ModShift = 0x0004;
+        public const uint ModWin = 0x0008;
+        public const uint ModNoRepeat = 0x4000;
+
+        private static readonly Dictionary<string, Keys> KeyNames = BuildKeyNames();
+
+        private static Dictionary<string, Keys> BuildKeyNames()
+        {
+            var map = new Dictionary<string, Keys>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i <= 9; i++)
+            {
+                map[i.ToString()] = (Keys)((int)Keys.D0 + i);
+            }
+            for (char c = 'A'; c <= 'Z'; c++)
+            {
+                map[c.ToString()] = (Keys)(int)c;
+            }
+            for (int i = 1; i <= 24; i++)
+            {
+                map["F" + i] = (Keys)((int)Keys.F1 + i - 1);
+            }
+            map["Space"] = Keys.Space;
+            map["Tab"] = Keys.Tab;
+            map["Enter"] = Keys.Return;
+            map["Backspace"] = Keys.Back;
+            map["Insert"] = Keys.Insert;
+            map["Delete"] = Keys.Delete;
+            map["Home"] = Keys.Home;
+            map["End"] = Keys.End;
+            map["PageUp"] = Keys.PageUp;
+            map["PageDown"] = Keys.PageDown;
+            map["Up"] = Keys.Up;
+            map["Down"] = Keys.Down;
+            map["Left"] = Keys.Left;
+            map["Right"] = Keys.Right;
+            map["Minus"] = Keys.OemMinus;
+            map["Plus"] = Keys.Oemplus;
+            map["Comma"] = Keys.Oemcomma;
+            map["Period"] = Keys.OemPeriod;
+            map["Slash"] = Keys.OemQuestion;
+            map["Semicolon"] = Keys.Oem1;
+            map["Quote"] = Keys.Oem7;
+            map["Tilde"] = Keys.Oemtilde;
+            map["OpenBracket"] = Keys.OemOpenBrackets;
+            map["CloseBracket"] = Keys.OemCloseBrackets;
+            map["Backslash"] = Keys.OemPipe;
+            map["PrintScreen"] = Keys.Snapshot;
+            map["Pause"] = Keys.Pause;
+            return map;
+        }
+
+        public static string KeyName(Keys key)
+        {
+            key = key & Keys.KeyCode;
+            if (key >= Keys.D0 && key <= Keys.D9) return ((int)key - (int)Keys.D0).ToString();
+            if (key >= Keys.A && key <= Keys.Z) return key.ToString();
+            if (key >= Keys.F1 && key <= Keys.F24) return key.ToString();
+            switch (key)
+            {
+                case Keys.Space: return "Space";
+                case Keys.Tab: return "Tab";
+                case Keys.Return: return "Enter";
+                case Keys.Back: return "Backspace";
+                case Keys.Insert: return "Insert";
+                case Keys.Delete: return "Delete";
+                case Keys.Home: return "Home";
+                case Keys.End: return "End";
+                case Keys.PageUp: return "PageUp";
+                case Keys.PageDown: return "PageDown";
+                case Keys.Up: return "Up";
+                case Keys.Down: return "Down";
+                case Keys.Left: return "Left";
+                case Keys.Right: return "Right";
+                case Keys.OemMinus: return "Minus";
+                case Keys.Oemplus: return "Plus";
+                case Keys.Oemcomma: return "Comma";
+                case Keys.OemPeriod: return "Period";
+                case Keys.OemQuestion: return "Slash";
+                case Keys.Oem1: return "Semicolon";
+                case Keys.Oem7: return "Quote";
+                case Keys.Oemtilde: return "Tilde";
+                case Keys.OemOpenBrackets: return "OpenBracket";
+                case Keys.OemCloseBrackets: return "CloseBracket";
+                case Keys.OemPipe: return "Backslash";
+                case Keys.Snapshot: return "PrintScreen";
+                case Keys.Pause: return "Pause";
+                default: return null;
+            }
+        }
+
+        public static bool IsFunctionKey(Keys key)
+        {
+            key = key & Keys.KeyCode;
+            return key >= Keys.F1 && key <= Keys.F24;
+        }
+
+        /// <summary>录制时按键是否可用：至少要有 Ctrl 或 Alt，或者主键是 F1–F24。</summary>
+        public static bool IsAcceptable(Keys keyCode, Keys modifiers)
+        {
+            var key = keyCode & Keys.KeyCode;
+            if (KeyName(key) == null) return false;
+            if ((modifiers & Keys.Control) == Keys.Control || (modifiers & Keys.Alt) == Keys.Alt) return true;
+            return IsFunctionKey(key);
+        }
+
+        public static string Format(Keys keyCode, Keys modifiers)
+        {
+            var key = keyCode & Keys.KeyCode;
+            if (KeyName(key) == null) return null;
+            uint mods = 0;
+            if ((modifiers & Keys.Control) == Keys.Control) mods |= ModControl;
+            if ((modifiers & Keys.Alt) == Keys.Alt) mods |= ModAlt;
+            if ((modifiers & Keys.Shift) == Keys.Shift) mods |= ModShift;
+            return BuildString(mods, key);
+        }
+
+        public static bool TryParse(string text, out uint modifiers, out uint virtualKey)
+        {
+            modifiers = 0;
+            virtualKey = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var tokens = text.Split('+');
+            uint mods = 0;
+            Keys key = Keys.None;
+            bool hasKey = false;
+            foreach (var raw in tokens)
+            {
+                var token = (raw ?? "").Trim();
+                if (token.Length == 0) return false;
+                if (EqualsToken(token, "Ctrl") || EqualsToken(token, "Control")) { mods |= ModControl; continue; }
+                if (EqualsToken(token, "Alt")) { mods |= ModAlt; continue; }
+                if (EqualsToken(token, "Shift")) { mods |= ModShift; continue; }
+                if (EqualsToken(token, "Win") || EqualsToken(token, "Windows")) { mods |= ModWin; continue; }
+                Keys parsed;
+                if (hasKey || !KeyNames.TryGetValue(token, out parsed)) return false;
+                key = parsed;
+                hasKey = true;
+            }
+            if (!hasKey) return false;
+            if (IsFunctionKey(key))
+            {
+                // F1–F24 允许不带修饰键，也允许任意修饰键组合
+            }
+            else if ((mods & (ModControl | ModAlt | ModWin)) == 0)
+            {
+                return false;
+            }
+            modifiers = mods;
+            virtualKey = (uint)(int)key;
+            return true;
+        }
+
+        public static string Normalize(string text)
+        {
+            uint mods, vk;
+            if (!TryParse(text, out mods, out vk)) return (text ?? "").Trim();
+            return BuildString(mods, (Keys)(int)vk & Keys.KeyCode);
+        }
+
+        private static string BuildString(uint mods, Keys key)
+        {
+            var parts = new List<string>();
+            if ((mods & ModControl) != 0) parts.Add("Ctrl");
+            if ((mods & ModAlt) != 0) parts.Add("Alt");
+            if ((mods & ModShift) != 0) parts.Add("Shift");
+            if ((mods & ModWin) != 0) parts.Add("Win");
+            var name = KeyName(key);
+            if (name == null) name = key.ToString();
+            parts.Add(name);
+            return string.Join("+", parts.ToArray());
+        }
+
+        private static bool EqualsToken(string token, string name)
+        {
+            return string.Equals(token, name, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public class LayoutManager
     {
         private readonly string baseDir;
         private readonly string layoutDir;
+        private readonly string excludedWindowsPath;
 
         public string LayoutDir { get { return layoutDir; } }
+        public string ExcludedWindowsPath { get { return excludedWindowsPath; } }
+        /// <summary>最近一次 SaveCurrent 因“不保存的窗口”规则跳过的窗口数量。</summary>
+        public int LastExcludedCount { get; private set; }
+
         public LayoutManager(string baseDir)
         {
             this.baseDir = baseDir;
             layoutDir = System.IO.Path.Combine(baseDir, "layouts");
+            excludedWindowsPath = System.IO.Path.Combine(baseDir, "excluded_windows.json");
             Directory.CreateDirectory(layoutDir);
+        }
+
+        /// <summary>读取全局“不保存的窗口”规则；文件不存在或损坏时返回空列表。</summary>
+        public List<WindowExclusionRule> GetExcludedWindows()
+        {
+            var result = new List<WindowExclusionRule>();
+            try
+            {
+                if (!File.Exists(excludedWindowsPath)) return result;
+                var text = File.ReadAllText(excludedWindowsPath, Encoding.UTF8);
+                if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+                if (string.IsNullOrWhiteSpace(text)) return result;
+
+                WindowExclusionConfig config;
+                using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(text)))
+                {
+                    var serializer = new DataContractJsonSerializer(typeof(WindowExclusionConfig));
+                    config = (WindowExclusionConfig)serializer.ReadObject(stream);
+                }
+                if (config == null || config.Rules == null) return result;
+                foreach (var rule in config.Rules)
+                {
+                    if (rule == null) continue;
+                    var normalized = WindowExclusions.Create(rule.ProcessName, rule.TitleKeyword, rule.ExePath);
+                    if (WindowExclusions.HasCriteria(normalized)) result.Add(normalized);
+                }
+            }
+            catch
+            {
+                return new List<WindowExclusionRule>();
+            }
+            return result;
+        }
+
+        public void SaveExcludedWindows(List<WindowExclusionRule> rules)
+        {
+            var config = new WindowExclusionConfig
+            {
+                FormatVersion = WindowExclusions.CurrentFormatVersion,
+                Rules = new List<WindowExclusionRule>()
+            };
+            if (rules != null)
+            {
+                foreach (var rule in rules)
+                {
+                    if (rule == null) continue;
+                    var normalized = WindowExclusions.Create(rule.ProcessName, rule.TitleKeyword, rule.ExePath);
+                    if (WindowExclusions.HasCriteria(normalized)) config.Rules.Add(normalized);
+                }
+            }
+
+            var tempPath = excludedWindowsPath + ".tmp";
+            using (var stream = File.Create(tempPath))
+            {
+                var serializer = new DataContractJsonSerializer(typeof(WindowExclusionConfig));
+                serializer.WriteObject(stream, config);
+            }
+            if (File.Exists(excludedWindowsPath)) File.Delete(excludedWindowsPath);
+            File.Move(tempPath, excludedWindowsPath);
+        }
+
+        private static bool IsWindowExcluded(List<WindowExclusionRule> rules, bool needExePath,
+            string processName, string title, string exePath, int processId, string extraText)
+        {
+            if (rules == null || rules.Count == 0) return false;
+            if (needExePath && string.IsNullOrWhiteSpace(exePath) && processId > 0)
+            {
+                exePath = WindowTools.GetProcessPath(processId);
+            }
+            return WindowExclusions.IsExcluded(rules, processName, title, exePath, extraText);
         }
 
         public List<LayoutSummary> GetLayouts()
@@ -397,6 +900,7 @@ namespace WindowLayoutLauncher
                         SavedAt = layout.SavedAt,
                         Count = layout.Items == null ? 0 : layout.Items.Count,
                         TaskMode = string.IsNullOrWhiteSpace(layout.TaskMode) ? InferTaskMode(layout.Name) : layout.TaskMode,
+                        Hotkey = string.IsNullOrWhiteSpace(layout.Hotkey) ? "" : HotkeyUtil.Normalize(layout.Hotkey),
                         Items = layout.Items ?? new List<LayoutItem>(),
                         Screens = layout.Screens ?? new List<SavedScreen>()
                     });
@@ -408,7 +912,7 @@ namespace WindowLayoutLauncher
             return result;
         }
 
-        public LayoutConfig SaveCurrent(string name, string taskMode = null)
+        public LayoutConfig SaveCurrent(string name, string taskMode = null, string hotkey = null)
         {
             var safeName = SafeName(name);
             var topWindows = WindowTools.GetTopLevelWindows();
@@ -416,9 +920,21 @@ namespace WindowLayoutLauncher
             var screens = WindowTools.GetSavedScreens();
             var captured = new HashSet<IntPtr>();
             var currentExe = FullPathTrim(Application.ExecutablePath);
+            var exclusions = GetExcludedWindows();
+            var needExeForExclusion = exclusions.Any(r => !string.IsNullOrWhiteSpace(r.ExePath));
+            int excludedCount = 0;
 
             foreach (var explorer in WindowTools.GetExplorerWindows(topWindows, false).OrderBy(w => w.X).ThenBy(w => w.Y))
             {
+                var explorerWindow = topWindows.FirstOrDefault(t => t.Hwnd == explorer.Hwnd);
+                var explorerTitle = explorerWindow == null ? "" : explorerWindow.Title;
+                var explorerExe = needExeForExclusion && explorerWindow != null ? WindowTools.GetProcessPath(explorerWindow.ProcessId) : "";
+                if (IsWindowExcluded(exclusions, needExeForExclusion, "explorer", explorerTitle, explorerExe, 0, explorer.Path))
+                {
+                    excludedCount++;
+                    continue;
+                }
+
                 var item = new LayoutItem
                 {
                     Kind = "explorer",
@@ -437,7 +953,17 @@ namespace WindowLayoutLauncher
             var sw = Stopwatch.StartNew();
 
             var visibleWindows = topWindows.Where(w => !w.IsMinimized).ToList();
-            var browserWindows = BrowserProbe.FilterBrowserWindows(visibleWindows, 6000)
+            var browserWindows = new List<WindowInfo>();
+            foreach (var candidate in BrowserProbe.FilterBrowserWindows(visibleWindows, 6000))
+            {
+                if (IsWindowExcluded(exclusions, needExeForExclusion, candidate.ProcessName, candidate.Title, candidate.ExePath, candidate.ProcessId, null))
+                {
+                    excludedCount++;
+                    continue;
+                }
+                browserWindows.Add(candidate);
+            }
+            browserWindows = browserWindows
                 .OrderBy(w => w.X).ThenBy(w => w.Y)
                 .ToList();
             var tProbe = sw.ElapsedMilliseconds; sw.Restart();
@@ -499,6 +1025,11 @@ namespace WindowLayoutLauncher
             {
                 var exePath = WindowTools.GetProcessPath(app.ProcessId);
                 if (IsIgnoredAppWindow(app, exePath, currentExe)) continue;
+                if (IsWindowExcluded(exclusions, needExeForExclusion, app.ProcessName, app.Title, exePath, app.ProcessId, null))
+                {
+                    excludedCount++;
+                    continue;
+                }
 
                 var item = new LayoutItem
                 {
@@ -516,12 +1047,29 @@ namespace WindowLayoutLauncher
                 items.Add(item);
             }
 
+            string resolvedHotkey = string.IsNullOrWhiteSpace(hotkey) ? null : HotkeyUtil.Normalize(hotkey);
+            if (resolvedHotkey == null && hotkey == null)
+            {
+                // 调用方没指定快捷键（命令行保存、同名新建）时，保留已有布局的快捷键
+                try
+                {
+                    var existingPath = GetLayoutPath(safeName);
+                    if (File.Exists(existingPath))
+                    {
+                        var existing = ReadLayout(existingPath);
+                        if (existing != null && !string.IsNullOrWhiteSpace(existing.Hotkey)) resolvedHotkey = HotkeyUtil.Normalize(existing.Hotkey);
+                    }
+                }
+                catch { }
+            }
+
             var layout = new LayoutConfig
             {
                 FormatVersion = 3,
                 Name = safeName,
                 TaskMode = string.IsNullOrWhiteSpace(taskMode) ? InferTaskMode(safeName) : taskMode,
                 SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                Hotkey = resolvedHotkey,
                 Items = items,
                 Screens = screens
             };
@@ -529,6 +1077,7 @@ namespace WindowLayoutLauncher
             var tItems = sw.ElapsedMilliseconds;
             BrowserProbe.LastTiming = "total=" + swTotal.ElapsedMilliseconds + "ms probe=" + tProbe + " urls=" + tUrls + " tabs=" + tTabs + " items=" + tItems;
 
+            LastExcludedCount = excludedCount;
             WriteLayout(GetLayoutPath(safeName), layout);
             return layout;
         }
@@ -3280,6 +3829,12 @@ namespace WindowLayoutLauncher
         [DllImport("user32.dll")]
         public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
@@ -3856,6 +4411,8 @@ namespace WindowLayoutLauncher
         private bool allowExit;
         private string pendingTaskMode;
         private DateTime ignoreMinimizeUntilUtc;
+        private const int HotkeyIdBase = 0x4C00;
+        private readonly Dictionary<int, string> hotkeyMap = new Dictionary<int, string>();
 
         public MainForm(LayoutManager manager)
         {
@@ -3968,22 +4525,24 @@ namespace WindowLayoutLauncher
             actionScroll.Dock = DockStyle.Fill;
             actionScroll.BackColor = Color.Transparent;
             actionScroll.AutoScroll = true;
-            actionScroll.AutoScrollMinSize = new Size(0, 412);
+            actionScroll.AutoScrollMinSize = new Size(0, 496);
             actionScroll.Margin = new Padding(0);
             body.Controls.Add(actionScroll, 1, 0);
 
             var actions = new TableLayoutPanel();
             actions.Dock = DockStyle.Top;
-            actions.Height = 448;
+            actions.Height = 532;
             actions.BackColor = Color.Transparent;
             actions.AutoScroll = false;
             actions.ColumnCount = 1;
-            actions.RowCount = 9;
+            actions.RowCount = 11;
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 144F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 108F));
+            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
+            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
@@ -4016,11 +4575,18 @@ namespace WindowLayoutLauncher
             fileGroup.Margin = new Padding(0);
             actions.Controls.Add(fileGroup, 0, 6);
 
+            var settingsGroup = AddActionGroup(
+                new[] { "布局快捷键…", "不保存的窗口…" },
+                new EventHandler[] { (s, e) => ShowHotkeys(), (s, e) => ShowExcludedWindows() });
+            settingsGroup.Dock = DockStyle.Fill;
+            settingsGroup.Margin = new Padding(0);
+            actions.Controls.Add(settingsGroup, 0, 8);
+
             var aboutButton = AddButton(actions, "关于 / 检查更新", 0, 0, false, (s, e) => ShowAbout());
             aboutButton.Dock = DockStyle.Top;
             aboutButton.Margin = new Padding(8, 0, 8, 0);
             aboutButton.Height = 34;
-            actions.Controls.Add(aboutButton, 0, 8);
+            actions.Controls.Add(aboutButton, 0, 10);
             actionScroll.HorizontalScroll.Enabled = false;
             actionScroll.HorizontalScroll.Visible = false;
             actionScroll.HorizontalScroll.Maximum = 0;
@@ -4078,6 +4644,102 @@ namespace WindowLayoutLauncher
             {
                 about.ShowDialog(this);
             }
+        }
+
+        private void ShowExcludedWindows()
+        {
+            using (var form = new ExcludedWindowsForm(manager))
+            {
+                form.ShowDialog(this);
+            }
+            var count = manager.GetExcludedWindows().Count;
+            statusLabel.Text = count > 0
+                ? "当前有 " + count + " 条“不保存的窗口”规则，保存布局时会自动跳过匹配的窗口。"
+                : "当前没有“不保存的窗口”规则，所有窗口都会正常保存。";
+        }
+
+        private void ShowHotkeys()
+        {
+            var selected = SelectedLayout();
+            string selectName = selected == null ? null : selected.Name;
+            using (var form = new HotkeyForm(manager))
+            {
+                if (form.ShowDialog(this) != DialogResult.OK)
+                {
+                    statusLabel.Text = "已取消快捷键设置。";
+                    return;
+                }
+            }
+
+            var failures = RefreshHotkeys();
+            RefreshLayouts(selectName, false);
+            if (failures.Count > 0)
+            {
+                statusLabel.Text = "快捷键已保存，但有 " + failures.Count + " 个暂时无法生效（可能已被系统或其他程序占用）。";
+                MessageBox.Show(this,
+                    "以下快捷键被系统或其他程序占用，暂时无法生效：\n\n" + string.Join("\n", failures.Select(x => "• " + x).ToArray()) + "\n\n请重新打开“布局快捷键”更换组合键。",
+                    "快捷键未生效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            else
+            {
+                statusLabel.Text = "快捷键已保存并生效。";
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (manager != null)
+            {
+                RefreshHotkeys();
+            }
+        }
+
+        /// <summary>按当前布局文件重新注册全局快捷键，返回注册失败的布局说明（被占用等）。</summary>
+        private List<string> RefreshHotkeys()
+        {
+            var failures = new List<string>();
+            if (!IsHandleCreated) return failures;
+            foreach (var id in hotkeyMap.Keys.ToList())
+            {
+                try { Native.UnregisterHotKey(Handle, id); }
+                catch { }
+            }
+            hotkeyMap.Clear();
+
+            int nextId = HotkeyIdBase;
+            foreach (var layout in manager.GetLayouts())
+            {
+                uint modifiers, vk;
+                if (!HotkeyUtil.TryParse(layout.Hotkey, out modifiers, out vk)) continue;
+                int id = nextId++;
+                if (Native.RegisterHotKey(Handle, id, modifiers | HotkeyUtil.ModNoRepeat, vk))
+                {
+                    hotkeyMap[id] = layout.Name;
+                }
+                else
+                {
+                    failures.Add("“" + layout.Name + "”的 " + HotkeyUtil.Normalize(layout.Hotkey));
+                }
+            }
+            return failures;
+        }
+
+        private void RestoreByHotkey(string layoutName)
+        {
+            var selected = manager.GetLayouts().FirstOrDefault(x => string.Equals(x.Name, layoutName, StringComparison.OrdinalIgnoreCase));
+            if (selected == null)
+            {
+                statusLabel.Text = "快捷键对应的布局已不存在：" + layoutName;
+                RefreshHotkeys();
+                return;
+            }
+            if (Visible && WindowState != FormWindowState.Minimized)
+            {
+                statusLabel.Text = "快捷键触发：" + selected.Name;
+                Refresh();
+            }
+            RestoreLayout(selected);
         }
 
         private void CenterOnPrimaryScreen()
@@ -4180,6 +4842,15 @@ namespace WindowLayoutLauncher
             if (m.Msg == Program.ShowMainWindowMessage)
             {
                 BeginInvoke((Action)(() => ShowMainWindow()));
+            }
+            if (m.Msg == 0x0312)
+            {
+                int hotkeyId = m.WParam.ToInt32();
+                string layoutName;
+                if (hotkeyMap.TryGetValue(hotkeyId, out layoutName))
+                {
+                    BeginInvoke((Action)(() => RestoreByHotkey(layoutName)));
+                }
             }
             base.WndProc(ref m);
         }
@@ -4331,7 +5002,8 @@ namespace WindowLayoutLauncher
                 : item.Items.Where(x => string.Equals(x.Kind, "browser", StringComparison.OrdinalIgnoreCase)).Sum(x => Math.Max(1, x.UrlList.Count));
             var meta = item == null
                 ? ""
-                : (item.Count + " 个窗口" + (browserPages > 0 ? "｜" + browserPages + " 个网页" : "") + "｜" + FormatSavedAt(item.SavedAt));
+                : (item.Count + " 个窗口" + (browserPages > 0 ? "｜" + browserPages + " 个网页" : "") + "｜" + FormatSavedAt(item.SavedAt)
+                   + (string.IsNullOrWhiteSpace(item.Hotkey) ? "" : "｜快捷键 " + item.Hotkey));
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
             int textLeft = rect.Left + (selected ? 22 : 14);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
@@ -4404,7 +5076,7 @@ namespace WindowLayoutLauncher
             return value ?? "";
         }
 
-        private void RefreshLayouts(string selectName = null)
+        private void RefreshLayouts(string selectName = null, bool refreshHotkeys = true)
         {
             listBox.Items.Clear();
             foreach (var layout in manager.GetLayouts())
@@ -4431,6 +5103,7 @@ namespace WindowLayoutLauncher
             }
             statusLabel.Text = listBox.Items.Count > 0 ? "已加载 " + listBox.Items.Count + " 个布局。" : "还没有布局。先摆好窗口，然后点“保存为新布局”。";
             UpdateSelectedLayoutUi();
+            if (refreshHotkeys) RefreshHotkeys();
             RebuildTrayMenu();
         }
 
@@ -4554,7 +5227,7 @@ namespace WindowLayoutLauncher
                 statusLabel.Text = "先选一个要覆盖的布局。";
                 return;
             }
-            var layout = manager.SaveCurrent(selected.Name, selected.TaskMode);
+            var layout = manager.SaveCurrent(selected.Name, selected.TaskMode, selected.Hotkey);
             RefreshLayouts(layout.Name);
             statusLabel.Text = "已覆盖：" + layout.Name + "（" + layout.Items.Count + " 个窗口）。";
         }
@@ -5541,6 +6214,587 @@ namespace WindowLayoutLauncher
                 items[i].Urls = urls;
                 items[i].Url = urls.Count > 0 ? urls[0] : null;
             }
+        }
+    }
+
+    /// <summary>管理全局“不保存的窗口”：命中的窗口在保存任何布局时都会被跳过；取消规则后恢复正常保存。</summary>
+    public class ExcludedWindowsForm : Form
+    {
+        private readonly LayoutManager manager;
+        private readonly ListBox ruleList = new ListBox();
+        private readonly ListBox windowList = new ListBox();
+        private readonly TextBox processBox = new TextBox();
+        private readonly TextBox titleBox = new TextBox();
+        private readonly TextBox pathBox = new TextBox();
+        private readonly Label ruleCountLabel = new Label();
+        private readonly Label statusLabel = new Label();
+        private List<WindowExclusionRule> rules = new List<WindowExclusionRule>();
+        private List<WindowChoice> windowChoices = new List<WindowChoice>();
+
+        private class WindowChoice
+        {
+            public WindowInfo Window { get; set; }
+            public string Display { get; set; }
+        }
+
+        public ExcludedWindowsForm(LayoutManager manager)
+        {
+            this.manager = manager;
+
+            AutoScaleMode = AutoScaleMode.None;
+            Text = "不保存的窗口";
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(780, 640);
+            MinimumSize = new Size(780, 640);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            Font = new Font("Microsoft YaHei UI", 9F);
+            BackColor = UiTheme.WindowTop;
+
+            var title = new Label();
+            title.Text = "不保存的窗口";
+            title.Font = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold);
+            title.ForeColor = UiTheme.Ink;
+            title.BackColor = Color.Transparent;
+            title.SetBounds(24, 16, 400, 32);
+            Controls.Add(title);
+
+            var guide = new Label();
+            guide.Text = "命中规则的窗口在保存任何布局时都会被跳过（新布局、覆盖保存、命令行保存都生效）；删除规则后即可恢复正常保存。\r\n多条规则命中任意一条就不保存；同一条规则里的多项条件需要同时满足，留空的条件表示不限。";
+            guide.ForeColor = UiTheme.Muted;
+            guide.BackColor = Color.Transparent;
+            guide.SetBounds(24, 50, 732, 40);
+            Controls.Add(guide);
+
+            ruleCountLabel.Text = "已排除的窗口（0 条）";
+            ruleCountLabel.ForeColor = UiTheme.Ink;
+            ruleCountLabel.BackColor = Color.Transparent;
+            ruleCountLabel.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            ruleCountLabel.SetBounds(24, 96, 350, 22);
+            Controls.Add(ruleCountLabel);
+
+            var windowTitle = new Label();
+            windowTitle.Text = "当前打开的窗口（点选填入条件，双击直接添加）";
+            windowTitle.ForeColor = UiTheme.Ink;
+            windowTitle.BackColor = Color.Transparent;
+            windowTitle.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            windowTitle.SetBounds(406, 96, 360, 22);
+            Controls.Add(windowTitle);
+
+            ruleList.DisplayMember = "Display";
+            ruleList.SetBounds(24, 122, 350, 196);
+            ruleList.IntegralHeight = false;
+            ruleList.BackColor = UiTheme.PanelLight;
+            ruleList.ForeColor = UiTheme.Ink;
+            ruleList.BorderStyle = BorderStyle.FixedSingle;
+            ruleList.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Delete)
+                {
+                    RemoveSelectedRule();
+                    e.Handled = true;
+                }
+            };
+            Controls.Add(ruleList);
+
+            windowList.DisplayMember = "Display";
+            windowList.SetBounds(406, 122, 350, 196);
+            windowList.IntegralHeight = false;
+            windowList.BackColor = UiTheme.PanelLight;
+            windowList.ForeColor = UiTheme.Ink;
+            windowList.BorderStyle = BorderStyle.FixedSingle;
+            windowList.SelectedIndexChanged += WindowListSelected;
+            windowList.DoubleClick += (s, e) => AddRule();
+            Controls.Add(windowList);
+
+            var removeButton = MakeButton("删除所选规则", 24, 328, 130, false);
+            removeButton.Click += (s, e) => RemoveSelectedRule();
+
+            var refreshButton = MakeButton("刷新窗口列表", 406, 328, 130, false);
+            refreshButton.Click += (s, e) => ReloadWindows();
+
+            var conditionTitle = new Label();
+            conditionTitle.Text = "添加规则（进程名 / 标题关键词 / 程序路径至少填写一项）";
+            conditionTitle.ForeColor = UiTheme.Ink;
+            conditionTitle.BackColor = Color.Transparent;
+            conditionTitle.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+            conditionTitle.SetBounds(24, 378, 720, 22);
+            Controls.Add(conditionTitle);
+
+            AddFieldRow(408, "进程名", "如 msedge、WeChat、notepad；.exe 后缀可省略", processBox, 406);
+            AddFieldRow(442, "标题包含", "不区分大小写的包含匹配；资源管理器也可填文件夹路径片段", titleBox, 440);
+            AddFieldRow(476, "程序路径", "可选：完整路径精确匹配，留空表示不限", pathBox, 474);
+
+            statusLabel.Text = "";
+            statusLabel.ForeColor = UiTheme.Muted;
+            statusLabel.BackColor = Color.Transparent;
+            statusLabel.AutoEllipsis = true;
+            statusLabel.SetBounds(24, 522, 732, 24);
+            Controls.Add(statusLabel);
+
+            var addButton = MakeButton("添加规则", 530, 576, 110, true);
+            addButton.Click += (s, e) => AddRule();
+
+            var closeButton = MakeButton("关闭", 652, 576, 104, false);
+            closeButton.DialogResult = DialogResult.Cancel;
+
+            CancelButton = closeButton;
+            Shown += (s, e) =>
+            {
+                ReloadRules();
+                ReloadWindows();
+            };
+        }
+
+        private GlassButton MakeButton(string text, int x, int y, int width, bool primary)
+        {
+            var button = new GlassButton();
+            button.Text = text;
+            button.SetBounds(x, y, width, 34);
+            button.Primary = primary;
+            button.SurfaceColor = UiTheme.WindowTop;
+            button.BackColor = UiTheme.WindowTop;
+            Controls.Add(button);
+            return button;
+        }
+
+        private void AddFieldRow(int labelTop, string labelText, string hintText, TextBox box, int boxTop)
+        {
+            var label = new Label();
+            label.Text = labelText;
+            label.ForeColor = UiTheme.Ink;
+            label.BackColor = Color.Transparent;
+            label.SetBounds(24, labelTop, 80, 24);
+            label.TextAlign = ContentAlignment.MiddleLeft;
+            Controls.Add(label);
+
+            box.BorderStyle = BorderStyle.FixedSingle;
+            box.SetBounds(108, boxTop, 196, 26);
+            Controls.Add(box);
+
+            var hint = new Label();
+            hint.Text = hintText;
+            hint.ForeColor = UiTheme.Muted;
+            hint.BackColor = Color.Transparent;
+            hint.SetBounds(314, labelTop, 442, 24);
+            hint.TextAlign = ContentAlignment.MiddleLeft;
+            hint.AutoEllipsis = true;
+            Controls.Add(hint);
+        }
+
+        private void ReloadRules()
+        {
+            try { rules = manager.GetExcludedWindows(); }
+            catch { rules = new List<WindowExclusionRule>(); }
+            ruleList.BeginUpdate();
+            ruleList.Items.Clear();
+            foreach (var rule in rules) ruleList.Items.Add(rule);
+            ruleList.EndUpdate();
+            ruleCountLabel.Text = "已排除的窗口（" + rules.Count + " 条）";
+        }
+
+        private void ReloadWindows()
+        {
+            var choices = new List<WindowChoice>();
+            try
+            {
+                int ownPid = Process.GetCurrentProcess().Id;
+                foreach (var w in WindowTools.GetTopLevelWindows())
+                {
+                    if (w.ProcessId == ownPid) continue;
+                    if (string.IsNullOrWhiteSpace(w.Title)) continue;
+                    if (string.Equals(w.Title, "Program Manager", StringComparison.OrdinalIgnoreCase)) continue;
+                    var proc = WindowExclusions.NormalizeProcess(w.ProcessName);
+                    var windowTitle = w.Title.Trim();
+                    if (windowTitle.Length > 46) windowTitle = windowTitle.Substring(0, 46) + "…";
+                    var display = (proc.Length > 0 ? proc : "未知进程") + "  ·  " + windowTitle;
+                    if (w.IsMinimized) display += "（最小化）";
+                    choices.Add(new WindowChoice { Window = w, Display = display });
+                }
+                choices = choices.OrderBy(c => c.Display, StringComparer.CurrentCultureIgnoreCase).ToList();
+            }
+            catch { }
+            windowChoices = choices;
+            windowList.BeginUpdate();
+            windowList.Items.Clear();
+            foreach (var choice in windowChoices) windowList.Items.Add(choice);
+            windowList.EndUpdate();
+        }
+
+        private void WindowListSelected(object sender, EventArgs e)
+        {
+            var choice = windowList.SelectedItem as WindowChoice;
+            if (choice == null) return;
+            var window = choice.Window;
+            processBox.Text = WindowExclusions.NormalizeProcess(window.ProcessName);
+            titleBox.Text = (window.Title ?? "").Trim();
+            var exePath = "";
+            try { exePath = WindowTools.GetProcessPath(window.ProcessId); }
+            catch { exePath = ""; }
+            pathBox.Text = exePath ?? "";
+            SetStatus("已填入「" + choice.Display + "」的条件，可以按需修改后点“添加规则”。", false);
+        }
+
+        private void AddRule()
+        {
+            var rule = WindowExclusions.Create(processBox.Text, titleBox.Text, pathBox.Text);
+            if (!WindowExclusions.HasCriteria(rule))
+            {
+                SetStatus("请先填写进程名、标题关键词或程序路径（也可以从右侧点选一个当前窗口自动填入）。", true);
+                return;
+            }
+            if (rules.Any(r => WindowExclusions.SameRule(r, rule)))
+            {
+                SetStatus("这条规则已经在列表里了，无需重复添加。", true);
+                return;
+            }
+            rules.Add(rule);
+            try
+            {
+                manager.SaveExcludedWindows(rules);
+            }
+            catch (Exception ex)
+            {
+                rules.Remove(rule);
+                SetStatus("保存规则失败：" + ex.Message, true);
+                return;
+            }
+            ReloadRules();
+            processBox.Text = "";
+            titleBox.Text = "";
+            pathBox.Text = "";
+            SetStatus("已设为不保存：" + WindowExclusions.Describe(rule) + "。之后保存布局都会跳过这个窗口。", false);
+        }
+
+        private void RemoveSelectedRule()
+        {
+            var rule = ruleList.SelectedItem as WindowExclusionRule;
+            if (rule == null)
+            {
+                SetStatus("先在左侧选中一条要取消的规则，再点“删除所选规则”。", true);
+                return;
+            }
+            rules.RemoveAll(r => WindowExclusions.SameRule(r, rule));
+            try
+            {
+                manager.SaveExcludedWindows(rules);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("保存规则失败：" + ex.Message, true);
+                ReloadRules();
+                return;
+            }
+            ReloadRules();
+            SetStatus("已取消不保存设置：" + WindowExclusions.Describe(rule) + "。之后的保存会恢复包含这个窗口。", false);
+        }
+
+        private void SetStatus(string text, bool warn)
+        {
+            statusLabel.Text = text ?? "";
+            statusLabel.ForeColor = warn ? Color.FromArgb(182, 72, 58) : UiTheme.Muted;
+        }
+    }
+
+    /// <summary>为每个布局单独设置全局快捷键：按下组合键即可恢复对应布局。</summary>
+    public class HotkeyForm : Form
+    {
+        private readonly LayoutManager manager;
+        private readonly ListBox layoutList = new ListBox();
+        private readonly TextBox hotkeyBox = new TextBox();
+        private readonly Label selectedLabel = new Label();
+        private readonly Label statusLabel = new Label();
+        private List<HotkeyItem> items = new List<HotkeyItem>();
+        private bool loadingSelection;
+
+        private class HotkeyItem
+        {
+            public LayoutSummary Summary { get; set; }
+            public string Hotkey { get; set; }
+            public string OriginalHotkey { get; set; }
+
+            public string Display
+            {
+                get
+                {
+                    var key = string.IsNullOrWhiteSpace(Hotkey) ? "未设置" : Hotkey;
+                    return Summary.Name + "    [" + key + "]";
+                }
+            }
+        }
+
+        public HotkeyForm(LayoutManager manager)
+        {
+            this.manager = manager;
+
+            AutoScaleMode = AutoScaleMode.None;
+            Text = "布局快捷键";
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(640, 500);
+            MinimumSize = new Size(640, 500);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            Font = new Font("Microsoft YaHei UI", 9F);
+            BackColor = UiTheme.WindowTop;
+
+            var title = new Label();
+            title.Text = "布局快捷键";
+            title.Font = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold);
+            title.ForeColor = UiTheme.Ink;
+            title.BackColor = Color.Transparent;
+            title.SetBounds(24, 16, 300, 32);
+            Controls.Add(title);
+
+            var guide = new Label();
+            guide.Text = "为每个布局单独设置全局快捷键：程序保持在托盘运行时，在任意窗口按下组合键就能恢复该布局。\r\n先在上方列表选中布局，再点击下方输入框直接按下组合键（例如 Ctrl+Alt+1、Ctrl+Shift+Q、F9）。";
+            guide.ForeColor = UiTheme.Muted;
+            guide.BackColor = Color.Transparent;
+            guide.SetBounds(24, 50, 592, 44);
+            Controls.Add(guide);
+
+            layoutList.DisplayMember = "Display";
+            layoutList.SetBounds(24, 104, 592, 184);
+            layoutList.IntegralHeight = false;
+            layoutList.BackColor = UiTheme.PanelLight;
+            layoutList.ForeColor = UiTheme.Ink;
+            layoutList.BorderStyle = BorderStyle.FixedSingle;
+            layoutList.SelectedIndexChanged += (s, e) =>
+            {
+                if (loadingSelection) return;
+                UpdateSelected();
+                SetStatus("点下方输入框后直接按下组合键；按 Esc 可取消本次录制。", false);
+            };
+            Controls.Add(layoutList);
+
+            selectedLabel.Text = "所选布局：未选择";
+            selectedLabel.ForeColor = UiTheme.Ink;
+            selectedLabel.BackColor = Color.Transparent;
+            selectedLabel.SetBounds(24, 296, 592, 22);
+            Controls.Add(selectedLabel);
+
+            hotkeyBox.ReadOnly = true;
+            hotkeyBox.ShortcutsEnabled = false;
+            hotkeyBox.TextAlign = HorizontalAlignment.Center;
+            hotkeyBox.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
+            hotkeyBox.ForeColor = UiTheme.Ink;
+            hotkeyBox.BackColor = Color.White;
+            hotkeyBox.BorderStyle = BorderStyle.FixedSingle;
+            hotkeyBox.SetBounds(24, 322, 260, 28);
+            hotkeyBox.KeyDown += HotkeyBoxKeyDown;
+            hotkeyBox.Enter += (s, e) => SetStatus("正在等待按键：直接按下组合键（例如 Ctrl+Alt+1 或 F9）；按 Esc 取消录制。", false);
+            Controls.Add(hotkeyBox);
+
+            var hint = new Label();
+            hint.Text = "点选输入框后按下组合键开始录制；\r\n仅按 Shift 或单个字母不允许，以免影响正常打字。";
+            hint.ForeColor = UiTheme.Muted;
+            hint.BackColor = Color.Transparent;
+            hint.SetBounds(296, 318, 320, 42);
+            Controls.Add(hint);
+
+            statusLabel.Text = "";
+            statusLabel.ForeColor = UiTheme.Muted;
+            statusLabel.BackColor = Color.Transparent;
+            statusLabel.AutoEllipsis = true;
+            statusLabel.SetBounds(24, 362, 592, 24);
+            Controls.Add(statusLabel);
+
+            var clearButton = MakeButton("清除所选", 24, 436, 120, false);
+            clearButton.Click += (s, e) => ClearSelected();
+
+            var applyButton = MakeButton("应用并保存", 398, 436, 130, true);
+            applyButton.Click += (s, e) => ApplyAndSave();
+
+            var closeButton = MakeButton("关闭", 538, 436, 78, false);
+            closeButton.DialogResult = DialogResult.Cancel;
+
+            AcceptButton = applyButton;
+            CancelButton = closeButton;
+
+            Shown += (s, e) => LoadLayouts();
+        }
+
+        private GlassButton MakeButton(string text, int x, int y, int width, bool primary)
+        {
+            var button = new GlassButton();
+            button.Text = text;
+            button.SetBounds(x, y, width, 34);
+            button.Primary = primary;
+            button.SurfaceColor = UiTheme.WindowTop;
+            button.BackColor = UiTheme.WindowTop;
+            Controls.Add(button);
+            return button;
+        }
+
+        private void LoadLayouts()
+        {
+            items = manager.GetLayouts().Select(l => new HotkeyItem
+            {
+                Summary = l,
+                Hotkey = string.IsNullOrWhiteSpace(l.Hotkey) ? "" : HotkeyUtil.Normalize(l.Hotkey),
+                OriginalHotkey = string.IsNullOrWhiteSpace(l.Hotkey) ? "" : HotkeyUtil.Normalize(l.Hotkey)
+            }).ToList();
+            loadingSelection = true;
+            layoutList.BeginUpdate();
+            layoutList.Items.Clear();
+            foreach (var item in items) layoutList.Items.Add(item);
+            layoutList.EndUpdate();
+            loadingSelection = false;
+            if (layoutList.Items.Count > 0)
+            {
+                layoutList.SelectedIndex = 0;
+                UpdateSelected();
+            }
+            else
+            {
+                UpdateSelected();
+                SetStatus("还没有布局，请先在主界面保存一个布局，再回来设置快捷键。", true);
+            }
+        }
+
+        private void UpdateSelected()
+        {
+            var item = layoutList.SelectedItem as HotkeyItem;
+            if (item == null)
+            {
+                selectedLabel.Text = "所选布局：未选择";
+                hotkeyBox.Text = "";
+                hotkeyBox.Enabled = false;
+                return;
+            }
+            hotkeyBox.Enabled = true;
+            selectedLabel.Text = "所选布局：" + item.Summary.Name + "（已保存：" + (string.IsNullOrWhiteSpace(item.OriginalHotkey) ? "未设置" : item.OriginalHotkey) + "）";
+            hotkeyBox.Text = item.Hotkey ?? "";
+        }
+
+        private void RefreshListKeepSelection()
+        {
+            int index = layoutList.SelectedIndex;
+            loadingSelection = true;
+            layoutList.BeginUpdate();
+            layoutList.Items.Clear();
+            foreach (var item in items) layoutList.Items.Add(item);
+            layoutList.EndUpdate();
+            if (index >= 0 && index < layoutList.Items.Count) layoutList.SelectedIndex = index;
+            loadingSelection = false;
+        }
+
+        private void HotkeyBoxKeyDown(object sender, KeyEventArgs e)
+        {
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            var item = layoutList.SelectedItem as HotkeyItem;
+            if (item == null)
+            {
+                SetStatus("先在列表里选中一个布局。", true);
+                return;
+            }
+            var keyCode = e.KeyCode;
+            if (keyCode == Keys.Escape)
+            {
+                item.Hotkey = item.OriginalHotkey ?? "";
+                hotkeyBox.Text = item.Hotkey;
+                RefreshListKeepSelection();
+                UpdateSelected();
+                SetStatus("已取消本次录制。", false);
+                return;
+            }
+            if (IsModifierKey(keyCode))
+            {
+                SetStatus("继续按住 Ctrl / Alt / Shift，再按下一个主键（例如数字、字母或 F 键）。", false);
+                return;
+            }
+            if (!HotkeyUtil.IsAcceptable(keyCode, e.Modifiers))
+            {
+                SetStatus("快捷键至少需要 Ctrl 或 Alt（也可以直接使用 F1–F24），仅 Shift 或单个按键不允许。", true);
+                return;
+            }
+            var formatted = HotkeyUtil.Format(keyCode, e.Modifiers);
+            if (string.IsNullOrWhiteSpace(formatted))
+            {
+                SetStatus("不支持这个按键，请换一个组合键。", true);
+                return;
+            }
+            item.Hotkey = formatted;
+            hotkeyBox.Text = formatted;
+            RefreshListKeepSelection();
+            UpdateSelected();
+            SetStatus("已录制：" + formatted + "。点“应用并保存”生效；按 Esc 可恢复原快捷键。", false);
+        }
+
+        private static bool IsModifierKey(Keys key)
+        {
+            return key == Keys.ControlKey || key == Keys.LControlKey || key == Keys.RControlKey ||
+                   key == Keys.ShiftKey || key == Keys.LShiftKey || key == Keys.RShiftKey ||
+                   key == Keys.Menu || key == Keys.LMenu || key == Keys.RMenu ||
+                   key == Keys.LWin || key == Keys.RWin;
+        }
+
+        private void ClearSelected()
+        {
+            var item = layoutList.SelectedItem as HotkeyItem;
+            if (item == null)
+            {
+                SetStatus("先在列表里选中一个布局。", true);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(item.Hotkey))
+            {
+                SetStatus("“" + item.Summary.Name + "”本来就没有设置快捷键。", false);
+                return;
+            }
+            item.Hotkey = "";
+            hotkeyBox.Text = "";
+            RefreshListKeepSelection();
+            UpdateSelected();
+            SetStatus("已清除“" + item.Summary.Name + "”的快捷键，点“应用并保存”后生效。", false);
+        }
+
+        private void SetStatus(string text, bool warn)
+        {
+            statusLabel.Text = text ?? "";
+            statusLabel.ForeColor = warn ? Color.FromArgb(182, 72, 58) : UiTheme.Muted;
+        }
+
+        private void ApplyAndSave()
+        {
+            var used = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
+            {
+                if (string.IsNullOrWhiteSpace(item.Hotkey)) continue;
+                var normalized = HotkeyUtil.Normalize(item.Hotkey);
+                string other;
+                if (used.TryGetValue(normalized, out other))
+                {
+                    var message = "快捷键 " + normalized + " 同时分配给了“" + other + "”和“" + item.Summary.Name + "”，请先改掉其中一个再保存。";
+                    SetStatus(message, true);
+                    MessageBox.Show(this, message, "快捷键重复", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                used[normalized] = item.Summary.Name;
+            }
+
+            try
+            {
+                foreach (var item in items)
+                {
+                    var newValue = string.IsNullOrWhiteSpace(item.Hotkey) ? null : HotkeyUtil.Normalize(item.Hotkey);
+                    var oldValue = string.IsNullOrWhiteSpace(item.OriginalHotkey) ? null : HotkeyUtil.Normalize(item.OriginalHotkey);
+                    if (string.Equals(newValue ?? "", oldValue ?? "", StringComparison.OrdinalIgnoreCase)) continue;
+                    var layout = manager.GetLayout(item.Summary);
+                    if (layout == null) continue;
+                    layout.Hotkey = newValue;
+                    manager.SaveLayout(item.Summary.Name, layout);
+                }
+            }
+            catch (Exception ex)
+            {
+                SetStatus("保存快捷键失败：" + ex.Message, true);
+                return;
+            }
+            DialogResult = DialogResult.OK;
+            Close();
         }
     }
 }
