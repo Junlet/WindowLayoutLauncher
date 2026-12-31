@@ -78,7 +78,8 @@ namespace WindowLayoutLauncher
                 }
                 if (args.Length >= 2 && string.Equals(args[0], "--save", StringComparison.OrdinalIgnoreCase))
                 {
-                    var saved = manager.SaveCurrent(args[1]);
+                    var quick = args.Any(a => string.Equals(a, "--quick", StringComparison.OrdinalIgnoreCase));
+                    var saved = manager.SaveCurrent(args[1], null, null, quick);
                     var browsers = 0;
                     if (saved != null)
                     {
@@ -87,7 +88,7 @@ namespace WindowLayoutLauncher
                             if (item.Kind == "browser" || item.Kind == "web") browsers++;
                         }
                     }
-                    WriteCliLog(logDir, "save \"" + args[1] + "\" items=" + (saved != null ? saved.Items.Count : 0) + " browsers=" + browsers + " excluded=" + manager.LastExcludedCount + "  " + BrowserProbe.LastTiming);
+                    WriteCliLog(logDir, "save \"" + args[1] + "\" quick=" + (quick ? 1 : 0) + " items=" + (saved != null ? saved.Items.Count : 0) + " browsers=" + browsers + " excluded=" + manager.LastExcludedCount + "  " + BrowserProbe.LastTiming);
                     return;
                 }
                 if (args.Length >= 1 && string.Equals(args[0], "--exclude-list", StringComparison.OrdinalIgnoreCase))
@@ -293,6 +294,10 @@ namespace WindowLayoutLauncher
         [DataMember(Name = "hotkey", EmitDefaultValue = false)]
         public string Hotkey { get; set; }
 
+        /// <summary>快速模式保存的布局：只记录窗口位置和大小，不记录网页；恢复时也不会打开或跳转网页。</summary>
+        [DataMember(Name = "quick", EmitDefaultValue = false)]
+        public bool Quick { get; set; }
+
         [DataMember(Name = "items")]
         public List<LayoutItem> Items { get; set; }
 
@@ -424,6 +429,7 @@ namespace WindowLayoutLauncher
         public int Count { get; set; }
         public string TaskMode { get; set; }
         public string Hotkey { get; set; }
+        public bool Quick { get; set; }
         public List<LayoutItem> Items { get; set; }
         public List<SavedScreen> Screens { get; set; }
         public string Display
@@ -901,6 +907,7 @@ namespace WindowLayoutLauncher
                         Count = layout.Items == null ? 0 : layout.Items.Count,
                         TaskMode = string.IsNullOrWhiteSpace(layout.TaskMode) ? InferTaskMode(layout.Name) : layout.TaskMode,
                         Hotkey = string.IsNullOrWhiteSpace(layout.Hotkey) ? "" : HotkeyUtil.Normalize(layout.Hotkey),
+                        Quick = layout.Quick,
                         Items = layout.Items ?? new List<LayoutItem>(),
                         Screens = layout.Screens ?? new List<SavedScreen>()
                     });
@@ -912,7 +919,7 @@ namespace WindowLayoutLauncher
             return result;
         }
 
-        public LayoutConfig SaveCurrent(string name, string taskMode = null, string hotkey = null)
+        public LayoutConfig SaveCurrent(string name, string taskMode = null, string hotkey = null, bool quick = false)
         {
             var safeName = SafeName(name);
             var topWindows = WindowTools.GetTopLevelWindows();
@@ -954,7 +961,11 @@ namespace WindowLayoutLauncher
 
             var visibleWindows = topWindows.Where(w => !w.IsMinimized).ToList();
             var browserWindows = new List<WindowInfo>();
-            foreach (var candidate in BrowserProbe.FilterBrowserWindows(visibleWindows, 6000))
+            // 快速模式不读标签页和网址，只按进程名挑出浏览器窗口，免去逐个窗口的界面树探测
+            var browserCandidates = quick
+                ? (IEnumerable<WindowInfo>)visibleWindows.Where(IsQuickBrowserWindow)
+                : BrowserProbe.FilterBrowserWindows(visibleWindows, 6000);
+            foreach (var candidate in browserCandidates)
             {
                 if (IsWindowExcluded(exclusions, needExeForExclusion, candidate.ProcessName, candidate.Title, candidate.ExePath, candidate.ProcessId, null))
                 {
@@ -968,14 +979,38 @@ namespace WindowLayoutLauncher
                 .ToList();
             var tProbe = sw.ElapsedMilliseconds; sw.Restart();
 
-            var browserUrls = BrowserProbe.ReadActiveUrls(browserWindows.Select(w => w.Hwnd).ToList(), 2500);
+            var browserUrls = quick
+                ? new Dictionary<IntPtr, string>()
+                : BrowserProbe.ReadActiveUrls(browserWindows.Select(w => w.Hwnd).ToList(), 2500);
             var tUrls = sw.ElapsedMilliseconds; sw.Restart();
 
-            var browserTabUrls = BrowserProbe.ReadAllTabUrlsForWindows(browserWindows.Select(w => w.Hwnd).ToList(), 10, 5000);
+            var browserTabUrls = quick
+                ? new Dictionary<IntPtr, List<string>>()
+                : BrowserProbe.ReadAllTabUrlsForWindows(browserWindows.Select(w => w.Hwnd).ToList(), 10, 5000);
             var tTabs = sw.ElapsedMilliseconds; sw.Restart();
 
             foreach (var browser in browserWindows)
             {
+                if (quick)
+                {
+                    // 快速模式：只记窗口位置和所属进程，不记录网页地址、标签页、标题与浏览器配置
+                    var quickItem = new LayoutItem
+                    {
+                        Kind = "browser",
+                        Browser = QuickBrowserFamily(browser.ProcessName),
+                        ProcessName = browser.ProcessName,
+                        ExePath = WindowTools.GetProcessPath(browser.ProcessId),
+                        X = browser.X,
+                        Y = browser.Y,
+                        W = browser.W,
+                        H = browser.H
+                    };
+                    WindowTools.AttachScreenPosition(quickItem, screens);
+                    items.Add(quickItem);
+                    captured.Add(browser.Hwnd);
+                    continue;
+                }
+
                 var probe = BrowserProbe.Probe(browser.ProcessId, browser.ExePath, browser.Title, browser.Hwnd);
                 if (probe == null)
                 {
@@ -1070,12 +1105,13 @@ namespace WindowLayoutLauncher
                 TaskMode = string.IsNullOrWhiteSpace(taskMode) ? InferTaskMode(safeName) : taskMode,
                 SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 Hotkey = resolvedHotkey,
+                Quick = quick,
                 Items = items,
                 Screens = screens
             };
 
             var tItems = sw.ElapsedMilliseconds;
-            BrowserProbe.LastTiming = "total=" + swTotal.ElapsedMilliseconds + "ms probe=" + tProbe + " urls=" + tUrls + " tabs=" + tTabs + " items=" + tItems;
+            BrowserProbe.LastTiming = (quick ? "quick " : "") + "total=" + swTotal.ElapsedMilliseconds + "ms probe=" + tProbe + " urls=" + tUrls + " tabs=" + tTabs + " items=" + tItems;
 
             LastExcludedCount = excludedCount;
             WriteLayout(GetLayoutPath(safeName), layout);
@@ -1100,11 +1136,16 @@ namespace WindowLayoutLauncher
             var logLines = new List<string>();
             logLines.Add("===== 恢复布局: " + (layout.Name ?? Path.GetFileNameWithoutExtension(path)) + " =====");
             logLines.Add("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            if (layout.Quick)
+            {
+                logLines.Add("模式: 快速（只恢复窗口位置，不读取、不打开也不跳转任何网页）");
+            }
             logLines.Add("");
 
             // 先把当前所有浏览器窗口已经打开的网页收进来：已经开着的网址不再重复打开
+            // 快速模式的布局不涉及网页，跳过这段扫描
             var openUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if ((layout.Items ?? new List<LayoutItem>()).Any(i => EqualsIgnoreCase(i.Kind, "browser")))
+            if (!layout.Quick && (layout.Items ?? new List<LayoutItem>()).Any(i => EqualsIgnoreCase(i.Kind, "browser")))
             {
                 // 最小化的浏览器窗口也算：它们里面的网址同样已经开着；非浏览器窗口直接跳过，省得白读
                 var handles = topWindows
@@ -1152,7 +1193,9 @@ namespace WindowLayoutLauncher
                 }
                 else if (EqualsIgnoreCase(item.Kind, "browser"))
                 {
-                    hwnd = FindOrOpenBrowser(item, topWindows, used, openUrls, out failReason);
+                    hwnd = layout.Quick
+                        ? FindExistingBrowserForQuickRestore(item, topWindows, used, out failReason)
+                        : FindOrOpenBrowser(item, topWindows, used, openUrls, out failReason);
                 }
                 else if (EqualsIgnoreCase(item.Kind, "app"))
                 {
@@ -1245,7 +1288,10 @@ namespace WindowLayoutLauncher
             }
             if (EqualsIgnoreCase(item.Kind, "browser"))
             {
-                return "浏览器: " + (item.Browser ?? "") + " - " + (item.Url ?? "");
+                var family = BrowserProbe.FamilyLabel(string.IsNullOrWhiteSpace(item.Browser) ? "" : item.Browser);
+                var urls = item.UrlList;
+                if (urls.Count == 0) return "浏览器窗口: " + family + "（未记录网页，仅窗口位置）";
+                return "浏览器: " + (item.Browser ?? "") + " - " + urls[0];
             }
             if (EqualsIgnoreCase(item.Kind, "app"))
             {
@@ -1291,7 +1337,7 @@ namespace WindowLayoutLauncher
                         report.Issues.Add(new HealthIssue { Level = "warning", Message = "软件路径失效：" + (item.Title ?? item.ProcessName ?? item.ExePath) });
                     }
                 }
-                else if (EqualsIgnoreCase(item.Kind, "browser"))
+                else if (EqualsIgnoreCase(item.Kind, "browser") && !layout.Quick)
                 {
                     if (string.IsNullOrWhiteSpace(item.Profile))
                     {
@@ -1416,6 +1462,24 @@ namespace WindowLayoutLauncher
             return GetLayoutPath(finalName);
         }
 
+        /// <summary>快速模式识别浏览器窗口：只看进程名，不做界面树探测（比特浏览器按进程名兜底）。</summary>
+        private static bool IsQuickBrowserWindow(WindowInfo window)
+        {
+            if (window == null || string.IsNullOrWhiteSpace(window.Title)) return false;
+            if (BrowserProbe.IsBrowserProcessName(window.ProcessName)) return true;
+            return (window.ProcessName ?? "").IndexOf("bitbrowser", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static string QuickBrowserFamily(string processName)
+        {
+            if (EqualsIgnoreCase(processName, "msedge")) return "edge";
+            if (EqualsIgnoreCase(processName, "chrome")) return "chrome";
+            if (EqualsIgnoreCase(processName, "firefox")) return "firefox";
+            if (EqualsIgnoreCase(processName, "iexplore")) return "ie";
+            if ((processName ?? "").IndexOf("bitbrowser", StringComparison.OrdinalIgnoreCase) >= 0) return "bit";
+            return "chromium";
+        }
+
         private IntPtr FindOrOpenExplorer(string path, List<ExplorerInfo> existing, out string failReason)
         {
             failReason = null;
@@ -1454,6 +1518,47 @@ namespace WindowLayoutLauncher
                 return IntPtr.Zero;
             }
             return created.Hwnd;
+        }
+
+        /// <summary>快速模式恢复：只在已打开的窗口里找同类浏览器窗口摆位置，不读取、不打开也不跳转任何网页。</summary>
+        private IntPtr FindExistingBrowserForQuickRestore(LayoutItem item, List<WindowInfo> existing, HashSet<IntPtr> used, out string failReason)
+        {
+            failReason = null;
+            var family = string.IsNullOrWhiteSpace(item.Browser) ? "" : item.Browser;
+            var processName = ResolveBrowserProcessName(family, item.ProcessName);
+            if (string.IsNullOrWhiteSpace(processName) && !string.IsNullOrWhiteSpace(item.ExePath))
+            {
+                processName = System.IO.Path.GetFileNameWithoutExtension(item.ExePath);
+            }
+            processName = (processName ?? "").Trim();
+            if (processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                processName = processName.Substring(0, processName.Length - 4);
+            }
+
+            var candidates = existing
+                .Where(w => !used.Contains(w.Hwnd) &&
+                            w.W >= 120 && w.H >= 90 &&
+                            IsQuickSameBrowserProcess(w, family, processName))
+                .OrderBy(w => w.IsMinimized ? 1 : 0)
+                .ThenBy(w => w.X).ThenBy(w => w.Y)
+                .ToList();
+            if (candidates.Count > 0) return candidates[0].Hwnd;
+
+            failReason = "INFO:没有找到已打开的 " + BrowserProbe.FamilyLabel(family) +
+                         " 窗口，跳过（快速模式只摆已有窗口，不打开网页也不新开浏览器）";
+            return IntPtr.Zero;
+        }
+
+        private static bool IsQuickSameBrowserProcess(WindowInfo window, string family, string processName)
+        {
+            if (window == null || string.IsNullOrWhiteSpace(window.ProcessName)) return false;
+            if (!string.IsNullOrWhiteSpace(processName) && EqualsIgnoreCase(window.ProcessName, processName)) return true;
+            // 兜底：条目里没写进程名时按浏览器系列判断
+            if (EqualsIgnoreCase(family, "edge")) return EqualsIgnoreCase(window.ProcessName, "msedge");
+            if (EqualsIgnoreCase(family, "chrome")) return EqualsIgnoreCase(window.ProcessName, "chrome");
+            if (EqualsIgnoreCase(family, "firefox")) return EqualsIgnoreCase(window.ProcessName, "firefox");
+            return false;
         }
 
         private IntPtr FindOrOpenBrowser(LayoutItem item, List<WindowInfo> existing, HashSet<IntPtr> used, HashSet<string> openUrls, out string failReason)
@@ -4525,20 +4630,20 @@ namespace WindowLayoutLauncher
             actionScroll.Dock = DockStyle.Fill;
             actionScroll.BackColor = Color.Transparent;
             actionScroll.AutoScroll = true;
-            actionScroll.AutoScrollMinSize = new Size(0, 496);
+            actionScroll.AutoScrollMinSize = new Size(0, 568);
             actionScroll.Margin = new Padding(0);
             body.Controls.Add(actionScroll, 1, 0);
 
             var actions = new TableLayoutPanel();
             actions.Dock = DockStyle.Top;
-            actions.Height = 532;
+            actions.Height = 568;
             actions.BackColor = Color.Transparent;
             actions.AutoScroll = false;
             actions.ColumnCount = 1;
             actions.RowCount = 11;
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
-            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 144F));
+            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 180F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 108F));
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
@@ -4555,8 +4660,8 @@ namespace WindowLayoutLauncher
             actions.Controls.Add(openButton, 0, 0);
 
             var manageGroup = AddActionGroup(
-                new[] { "保存为新布局", "覆盖所选布局", "重命名布局", "删除布局" },
-                new EventHandler[] { (s, e) => SaveNew(), (s, e) => OverwriteSelected(), (s, e) => RenameSelected(), (s, e) => DeleteSelected() });
+                new[] { "保存为新布局", "快速保存", "覆盖所选布局", "重命名布局", "删除布局" },
+                new EventHandler[] { (s, e) => SaveNew(), (s, e) => SaveNewQuick(), (s, e) => OverwriteSelected(), (s, e) => RenameSelected(), (s, e) => DeleteSelected() });
             manageGroup.Dock = DockStyle.Fill;
             manageGroup.Margin = new Padding(0);
             actions.Controls.Add(manageGroup, 0, 2);
@@ -4997,12 +5102,14 @@ namespace WindowLayoutLauncher
             }
 
             var name = item == null ? listBox.Items[e.Index].ToString() : item.Name;
-            var browserPages = item == null || item.Items == null
+            var browserPages = item == null || item.Quick || item.Items == null
                 ? 0
                 : item.Items.Where(x => string.Equals(x.Kind, "browser", StringComparison.OrdinalIgnoreCase)).Sum(x => Math.Max(1, x.UrlList.Count));
             var meta = item == null
                 ? ""
-                : (item.Count + " 个窗口" + (browserPages > 0 ? "｜" + browserPages + " 个网页" : "") + "｜" + FormatSavedAt(item.SavedAt)
+                : (item.Count + " 个窗口"
+                   + (item.Quick ? "｜快速模式" : (browserPages > 0 ? "｜" + browserPages + " 个网页" : ""))
+                   + "｜" + FormatSavedAt(item.SavedAt)
                    + (string.IsNullOrWhiteSpace(item.Hotkey) ? "" : "｜快捷键 " + item.Hotkey));
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
             int textLeft = rect.Left + (selected ? 22 : 14);
@@ -5182,6 +5289,11 @@ namespace WindowLayoutLauncher
             }
 
             var layout = manager.GetLayout(selected);
+            if (layout != null && layout.Quick)
+            {
+                statusLabel.Text = "这个布局是快速模式保存的，只记录窗口位置，没有保存网页地址。";
+                return;
+            }
             var browserItems = (layout == null ? new List<LayoutItem>() : (layout.Items ?? new List<LayoutItem>()))
                 .Where(x => string.Equals(x.Kind, "browser", StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -5219,6 +5331,22 @@ namespace WindowLayoutLauncher
             statusLabel.Text = "已保存：" + layout.Name + "（" + layout.Items.Count + " 个窗口）。";
         }
 
+        /// <summary>快速保存：只记窗口位置和大小，不记录网页；点一次按钮即可保存为新布局。</summary>
+        private void SaveNewQuick()
+        {
+            var name = PromptForm.Ask("快速保存", "给这个布局起个名字（只保存窗口布局，不记录网页）：", "快速布局");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                statusLabel.Text = "已取消。";
+                return;
+            }
+            var taskMode = string.IsNullOrWhiteSpace(pendingTaskMode) ? LayoutManager.InferTaskMode(name) : pendingTaskMode;
+            var layout = manager.SaveCurrent(name, taskMode, null, true);
+            pendingTaskMode = null;
+            RefreshLayouts(layout.Name);
+            statusLabel.Text = "已快速保存：" + layout.Name + "（" + layout.Items.Count + " 个窗口，只记窗口位置，不记网页）。";
+        }
+
         private void OverwriteSelected()
         {
             var selected = SelectedLayout();
@@ -5227,9 +5355,10 @@ namespace WindowLayoutLauncher
                 statusLabel.Text = "先选一个要覆盖的布局。";
                 return;
             }
-            var layout = manager.SaveCurrent(selected.Name, selected.TaskMode, selected.Hotkey);
+            // 覆盖时沿用这个布局原来的模式：快速布局仍快速保存，普通布局仍记录网页
+            var layout = manager.SaveCurrent(selected.Name, selected.TaskMode, selected.Hotkey, selected.Quick);
             RefreshLayouts(layout.Name);
-            statusLabel.Text = "已覆盖：" + layout.Name + "（" + layout.Items.Count + " 个窗口）。";
+            statusLabel.Text = "已覆盖：" + layout.Name + "（" + layout.Items.Count + " 个窗口" + (layout.Quick ? "，快速模式只存了窗口位置" : "") + "）。";
         }
 
         private void RenameSelected()
