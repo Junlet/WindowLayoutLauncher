@@ -4657,7 +4657,7 @@ namespace WindowLayoutLauncher
             listTip = new ToolTip();
             listTip.InitialDelay = 350;
             listTip.ReshowDelay = 150;
-            listTip.SetToolTip(listBox, "点击卡片名称右侧的蓝色播放图标可直接开始该布局；在卡片上单击右键可打开操作菜单");
+            listTip.SetToolTip(listBox, "点击卡片右侧的蓝色播放图标可直接开始该布局；在卡片上单击右键可打开操作菜单");
             listBox.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
@@ -5141,7 +5141,7 @@ namespace WindowLayoutLauncher
             {
                 listTip.SetToolTip(listBox, index >= 0
                     ? "开始工作：直接切换到“" + ((listBox.Items[index] as LayoutSummary) != null ? ((LayoutSummary)listBox.Items[index]).Name : "") + "”布局"
-                    : "点击卡片名称右侧的蓝色播放图标可直接开始；右键卡片打开操作菜单");
+                    : "点击卡片右侧的蓝色播放图标可直接开始；右键卡片打开操作菜单");
             }
         }
 
@@ -5275,9 +5275,9 @@ namespace WindowLayoutLauncher
             var mode = item == null ? "工作" : (string.IsNullOrWhiteSpace(item.TaskMode) ? "工作" : item.TaskMode);
             int textLeft = rect.Left + (selected ? 24 : 14);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
-            var iconRect = ComputeStartIconRect(e.Bounds, selected, name);
-            int nameWidth = Math.Max(40, iconRect.Left - 8 - textLeft);
-            int textWidth = rect.Width - 30 - (previewWidth > 0 ? previewWidth + 12 : 0);
+            var iconRect = ComputeStartIconRect(e.Bounds);
+            int nameWidth = Math.Max(40, iconRect.Left - 10 - textLeft);
+            int textWidth = nameWidth;
             TextRenderer.DrawText(e.Graphics, name, listNameFont, new Rectangle(textLeft, rect.Top + 13, nameWidth, 24), UiTheme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             TextRenderer.DrawText(e.Graphics, "开始" + mode, listMetaFont, new Rectangle(textLeft, rect.Top + 40, textWidth, 20), UiTheme.BlueDark, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             TextRenderer.DrawText(e.Graphics, meta, listMetaFont, new Rectangle(textLeft, rect.Top + 62, textWidth, 20), selected ? Color.FromArgb(72, 90, 112) : UiTheme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
@@ -5296,27 +5296,21 @@ namespace WindowLayoutLauncher
             return new Rectangle(bounds.Left + 4, bounds.Top + 6, bounds.Width - 8, bounds.Height - 12);
         }
 
-        /// <summary>卡片名称右侧“开始工作”图标按钮的区域（与 DrawLayoutItem 保持一致）。</summary>
+        /// <summary>卡片右侧的“开始工作”图标按钮区域（靠右对齐，位于预览图左侧；与 DrawLayoutItem 保持一致）。</summary>
         private Rectangle GetStartIconRect(int index)
         {
             if (index < 0 || index >= listBox.Items.Count) return Rectangle.Empty;
-            var item = listBox.Items[index] as LayoutSummary;
-            var name = item == null ? listBox.Items[index].ToString() : item.Name;
-            return ComputeStartIconRect(listBox.GetItemRectangle(index), listBox.SelectedIndex == index, name);
+            return ComputeStartIconRect(listBox.GetItemRectangle(index));
         }
 
-        private Rectangle ComputeStartIconRect(Rectangle bounds, bool selected, string name)
+        private static Rectangle ComputeStartIconRect(Rectangle bounds)
         {
             var rect = GetCardRect(bounds);
             int previewWidth = rect.Width >= 330 ? Math.Min(112, rect.Width / 3) : 0;
-            int textLeft = rect.Left + (selected ? 24 : 14);
             int contentRight = previewWidth > 0 ? rect.Right - previewWidth - 12 - 10 : rect.Right - 10;
             const int size = 30;
-            var measureFont = listNameFont ?? new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
-            int nameWidth = TextRenderer.MeasureText(name ?? "", measureFont, new Size(10000, 24), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-            int iconX = Math.Min(textLeft + nameWidth + 10, contentRight - size);
-            if (iconX < textLeft) iconX = textLeft;
-            return new Rectangle(iconX, rect.Top + 10, size, size);
+            // 统一贴在内容区最右侧，所有卡片的播放按钮纵向对齐成一列
+            return new Rectangle(contentRight - size, rect.Top + 10, size, size);
         }
 
         private void DrawStartIcon(Graphics g, Rectangle r, bool hover, bool pressed)
