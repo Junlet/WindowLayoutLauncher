@@ -26,7 +26,6 @@ namespace WindowLayoutLauncher
         public static readonly int ShowMainWindowMessage = Native.RegisterWindowMessage("WindowLayoutLauncher.ShowMainWindow.v3");
         private static Mutex appMutex;
 
-        [STAThread]
         private static void WriteCliLog(string logDir, string line)
         {
             try
@@ -51,8 +50,12 @@ namespace WindowLayoutLauncher
 
 
 
+        [STAThread]
         static void Main(string[] args)
         {
+            // 注意：STAThread 必须标在 Main 上。此前被误标到 WriteCliLog，整个进程跑在 MTA，
+            // CLI 恢复布局时 Shell.Application 的 COM 枚举（GetExplorerWindows）拿不到窗口，
+            // 含资源管理器文件夹的布局用 --restore 恢复必超时；GUI 侧的剪贴板/拖放/文件对话框也依赖 STA。
             try
             {
                 TrySetDpiAwareness();
@@ -992,6 +995,27 @@ namespace WindowLayoutLauncher
             excludedWindowsPath = System.IO.Path.Combine(baseDir, "excluded_windows.json");
             quickPanelConfigPath = System.IO.Path.Combine(baseDir, "quick_panel.json");
             Directory.CreateDirectory(layoutDir);
+            PruneOldLogs();
+        }
+
+        /// <summary>恢复日志每次恢复都写一个，无限堆积；静默清理 30 天前的旧日志（失败不影响主流程）。</summary>
+        private void PruneOldLogs()
+        {
+            try
+            {
+                var logDir = System.IO.Path.Combine(baseDir, "logs");
+                if (!Directory.Exists(logDir)) return;
+                var cutoff = DateTime.Now.AddDays(-30);
+                foreach (var file in Directory.GetFiles(logDir, "restore_*.log"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTime(file) < cutoff) File.Delete(file);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         /// <summary>读取快捷布局面板的触发方式；文件不存在时默认使用 Win+1。</summary>
@@ -1410,38 +1434,61 @@ namespace WindowLayoutLauncher
             logLines.Add("");
 
             // 先把当前所有浏览器窗口已经打开的网页收进来：已经开着的网址不再重复打开
-            // 快速模式的布局不涉及网页，跳过这段扫描
+            // 快速模式的布局不涉及网页，跳过这段扫描。
+            // 只扫布局里出现的浏览器家族：别的浏览器开再多标签也不会和布局冲突，
+            // 全量扫一趟最多多花十几秒，是恢复前“没反应”停顿的主要来源。
             var openUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!layout.Quick && (layout.Items ?? new List<LayoutItem>()).Any(i => EqualsIgnoreCase(i.Kind, "browser")))
             {
-                // 最小化的浏览器窗口也算：它们里面的网址同样已经开着；非浏览器窗口直接跳过，省得白读
+                var layoutBrowserProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in (layout.Items ?? new List<LayoutItem>()).Where(i => EqualsIgnoreCase(i.Kind, "browser")))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.ProcessName)) layoutBrowserProcesses.Add(item.ProcessName);
+                    var exe = ResolveBrowserExe(item.Browser, item.ProcessName);
+                    if (!string.IsNullOrWhiteSpace(exe))
+                    {
+                        layoutBrowserProcesses.Add(exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                            ? exe.Substring(0, exe.Length - 4)
+                            : exe);
+                    }
+                }
+                // 最小化的浏览器窗口也算：它们里面的网址同样已经开着
                 var handles = topWindows
-                    .Where(w => BrowserProbe.IsBrowserProcessName(w.ProcessName))
+                    .Where(w => BrowserProbe.IsBrowserProcessName(w.ProcessName) && layoutBrowserProcesses.Contains(w.ProcessName))
                     .Select(w => w.Hwnd)
                     .ToList();
-                try
+                if (handles.Count == 0)
                 {
-                    foreach (var pair in BrowserProbe.ReadActiveUrls(handles, 2500))
+                    logLines.Add("布局里的浏览器当前没有已打开的窗口，跳过已开网页扫描。");
+                    logLines.Add("");
+                }
+                else
+                {
+                    if (progress != null) progress("正在检查已打开的网页…");
+                    try
                     {
-                        var key = UrlKey(pair.Value);
-                        if (key.Length > 0) openUrls.Add(key);
-                    }
-                    foreach (var pair in BrowserProbe.ReadAllTabUrlsForWindows(handles, 10, 8000))
-                    {
-                        foreach (var url in pair.Value)
+                        foreach (var pair in BrowserProbe.ReadActiveUrls(handles, 2500))
                         {
-                            var key = UrlKey(url);
+                            var key = UrlKey(pair.Value);
                             if (key.Length > 0) openUrls.Add(key);
                         }
+                        foreach (var pair in BrowserProbe.ReadAllTabUrlsForWindows(handles, 10, 8000))
+                        {
+                            foreach (var url in pair.Value)
+                            {
+                                var key = UrlKey(url);
+                                if (key.Length > 0) openUrls.Add(key);
+                            }
+                        }
                     }
+                    catch
+                    {
+                    }
+                    var keyList = openUrls.OrderBy(k => k).Take(8).ToList();
+                    logLines.Add("已打开的网页: " + openUrls.Count + " 个（恢复时不会重复打开）" +
+                                 (keyList.Count > 0 ? "：" + string.Join("、", keyList) : ""));
+                    logLines.Add("");
                 }
-                catch
-                {
-                }
-                var keyList = openUrls.OrderBy(k => k).Take(8).ToList();
-                logLines.Add("已打开的网页: " + openUrls.Count + " 个（恢复时不会重复打开）" +
-                             (keyList.Count > 0 ? "：" + string.Join("、", keyList) : ""));
-                logLines.Add("");
             }
 
             int idx = 0;
@@ -1615,6 +1662,9 @@ namespace WindowLayoutLauncher
                 if (w.ProcessId == currentPid) continue;
                 if (EqualsIgnoreCase(w.ProcessName, ownProcessName)) continue;
                 if (EqualsIgnoreCase(w.Title, "Program Manager")) continue;
+                // 已经最小化的窗口不用处理：再最小化一次只会重复记日志，
+                // 而且最小化状态下 GetWindowRect 是 160x28 假坐标，会让尺寸判断失真
+                if (Native.IsIconic(w.Hwnd)) continue;
                 // 小的浮动工具窗口（快速框选条、显卡悬浮层之类）不是任务窗口，不当作无关窗口处理
                 if (IsSmallToolWindow(w.Hwnd, w.W, w.H)) continue;
 
@@ -1934,7 +1984,11 @@ namespace WindowLayoutLauncher
             }, 4500);
             if (created == null)
             {
-                failReason = "等待资源管理器窗口超时";
+                // 系统把文件夹打开重定向给第三方文件管理器（Arke / Files / Total Commander 等）时，
+                // 弹出的窗口不属于 explorer.exe，Shell COM 永远枚举不到，等再久也没用。
+                // 提示用户把该窗口按普通应用保存即可恢复。
+                failReason = "等待资源管理器窗口超时（若系统用第三方文件管理器接管了文件夹打开，"
+                    + "请把目标文件夹窗口当作普通应用重新保存布局）";
                 return IntPtr.Zero;
             }
             return created.Hwnd;
@@ -4678,7 +4732,8 @@ namespace WindowLayoutLauncher
             worker.Start();
             if (!worker.Join(5000))
             {
-                try { worker.Abort(); } catch { }
+                // 不能 Abort：UIA 卡在原生调用里时 Abort 要等调用返回才生效，还会留下 COM 状态不一致的线程。
+                // worker 是后台线程，超时后放任它自己结束，调用方直接走 ShowWindow 回退。
                 return false;
             }
             return ok;
