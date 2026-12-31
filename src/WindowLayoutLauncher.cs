@@ -1285,9 +1285,12 @@ namespace WindowLayoutLauncher
                 captured.Add(browser.Hwnd);
             }
 
+            // 最小化的窗口也要记：以前只看未最小化的窗口，保存布局时最小化着的 QQ、滴答清单等会被直接漏掉。
+            // 最小化窗口的 GetWindowRect 是 -32000 一类的占位坐标，改用 GetWindowPlacement 里的正常位置。
             foreach (var app in topWindows
-                .Where(w => !w.IsMinimized && !captured.Contains(w.Hwnd))
-                .OrderBy(w => w.X).ThenBy(w => w.Y))
+                .Where(w => !captured.Contains(w.Hwnd))
+                .OrderBy(w => w.IsMinimized ? 1 : 0)
+                .ThenBy(w => w.X).ThenBy(w => w.Y))
             {
                 var exePath = WindowTools.GetProcessPath(app.ProcessId);
                 if (IsIgnoredAppWindow(app, exePath, currentExe)) continue;
@@ -1315,6 +1318,18 @@ namespace WindowLayoutLauncher
                 }
 
                 var isObsidian = AppLauncher.IsObsidianApp(itemExePath, itemProcessName);
+                int appX = app.X, appY = app.Y, appW = app.W, appH = app.H;
+                if (app.IsMinimized)
+                {
+                    var normal = WindowTools.GetNormalPlacement(app.Hwnd);
+                    if (normal.Width > 0 && normal.Height > 0)
+                    {
+                        appX = normal.X;
+                        appY = normal.Y;
+                        appW = normal.Width;
+                        appH = normal.Height;
+                    }
+                }
                 var item = new LayoutItem
                 {
                     Kind = "app",
@@ -1324,10 +1339,10 @@ namespace WindowLayoutLauncher
                     LaunchUri = isObsidian ? AppLauncher.BuildObsidianLaunchUri(app.Title) : null,
                     Title = app.Title,
                     TitleKeyword = TitleKeywordFromTitle(app.Title),
-                    X = app.X,
-                    Y = app.Y,
-                    W = app.W,
-                    H = app.H
+                    X = appX,
+                    Y = appY,
+                    W = appW,
+                    H = appH
                 };
                 WindowTools.AttachScreenPosition(item, screens);
                 items.Add(item);
@@ -2217,13 +2232,16 @@ namespace WindowLayoutLauncher
         private IntPtr FindOrOpenApp(LayoutItem item, List<WindowInfo> existing, HashSet<IntPtr> used, out string failReason, Action<string> progress = null)
         {
             failReason = null;
-            var processName = item.ProcessName;
+            var processName = NormalizeProcessName(item.ProcessName);
             var exePath = FullPathTrim(item.ExePath);
             var keyword = string.IsNullOrWhiteSpace(item.TitleKeyword) ? item.Title : item.TitleKeyword;
+            // 只有真正的 Store / MSIX 打包应用（exe 在 WindowsApps 下）才用 AUMID 激活；
+            // 普通桌面程序（包括 QQ、滴答清单这类自己设置了 AppUserModelID 的 Electron 应用）仍按 exe 启动，
+            // AUMID 只拿来匹配窗口，避免把它们误当成商店应用去激活而“有时有效、有时没效果”。
             var packaged = AppLauncher.RequiresPackagedActivation(item);
-            var aumids = packaged ? AppLauncher.ResolveAumidCandidates(item) : new List<string>();
+            var aumids = AppLauncher.ResolveAumidCandidates(item);
 
-            var found = FindBestAppWindow(existing, processName, exePath, keyword, used, null, aumids);
+            var found = FindBestAppWindow(existing, processName, exePath, keyword, used, null, aumids, item.W, item.H);
             if (found != null) return found.Hwnd;
 
             if (string.IsNullOrWhiteSpace(processName) && string.IsNullOrWhiteSpace(exePath) && aumids.Count == 0)
@@ -2239,22 +2257,34 @@ namespace WindowLayoutLauncher
                 .Where(w => IsSameAppWindow(w, processName, exePath) || MatchesAumid(w, aumids))
                 .Select(w => w.Hwnd));
 
-            // 程序已经在跑（桌面整理这类托盘常驻工具最常见）：不再启动重复实例，也不再干等窗口。
-            // Store 应用不能按宿主进程名判断，交给 AUMID 激活去处理。
-            if (!packaged && !isObsidian && !string.IsNullOrWhiteSpace(processName))
+            var runningProcesses = GetProcessesByNameSafe(processName);
+            bool processRunning = runningProcesses.Length > 0;
+
+            // 程序已经在跑：先按进程 ID 找它的可见窗口（比 Process.MainWindowHandle 可靠，Electron / 多进程应用也能找到）。
+            if (processRunning && !packaged && !isObsidian)
             {
-                var running = Process.GetProcessesByName(processName);
-                if (running.Length > 0)
+                foreach (var proc in runningProcesses)
                 {
-                    foreach (var proc in running)
+                    var handle = FindVisibleWindowForProcess(GetProcessIdSafe(proc), used, before);
+                    if (handle != IntPtr.Zero) return handle;
+                }
+
+                // 程序有可见窗口，但都已经分配给了布局里更靠前的同名项：布局里的窗口比实际多，不必再启动
+                bool anyVisible = false;
+                foreach (var proc in runningProcesses)
+                {
+                    if (FindVisibleWindowForProcess(GetProcessIdSafe(proc), null, null) != IntPtr.Zero)
                     {
-                        var handle = GetMainWindowHandleSafe(proc);
-                        if (handle == IntPtr.Zero || used.Contains(handle) || before.Contains(handle)) continue;
-                        return handle;
+                        anyVisible = true;
+                        break;
                     }
-                    failReason = "INFO:程序已在运行，但没有可摆放的窗口（托盘常驻工具）";
+                }
+                if (anyVisible)
+                {
+                    failReason = "INFO:程序已在运行，但没有更多可摆放的窗口";
                     return IntPtr.Zero;
                 }
+                // 完全没有可见窗口（后台 / 托盘运行）：不在这里放弃，继续往下把它唤出来
             }
 
             bool launched = false;
@@ -2284,7 +2314,9 @@ namespace WindowLayoutLauncher
                 if (!launched) launchError = packagedError;
             }
 
-            // 3) 普通桌面程序：按 exe 启动（带工作目录与已记录的启动参数）
+            // 3) 普通桌面程序：按 exe 启动（带工作目录与已记录的启动参数）。
+            //    程序已经在后台运行时也照样启动一次：单实例程序（QQ、微信、滴答清单等）会把后台/托盘的窗口唤到前台，
+            //    允许多实例的程序则会直接打开一个新窗口。
             if (!launched && hasExe && !packaged)
             {
                 try
@@ -2306,34 +2338,59 @@ namespace WindowLayoutLauncher
                 }
             }
 
+            // 4) 兜底：没有 exe 路径（旧布局或读不到路径）但带 AUMID 时，仍用 AUMID 激活
+            if (!launched && !packaged && aumids.Count > 0)
+            {
+                string aumidError;
+                if (AppLauncher.LaunchPackagedAppForItem(item, out aumidError)) launched = true;
+                else if (launchError == null) launchError = aumidError;
+            }
+
             if (!launched)
             {
-                if (!string.IsNullOrWhiteSpace(processName))
+                // exe 启动不了（路径失效 / 没记 exe）：程序在后台跑的话，直接把被隐藏的主窗口显示出来
+                var hidden = FindHiddenMainWindowForProcesses(runningProcesses, used, before);
+                if (hidden != IntPtr.Zero)
                 {
-                    var existingProc = Process.GetProcessesByName(processName)
-                        .FirstOrDefault(p => !before.Contains(GetMainWindowHandleSafe(p)));
-                    if (existingProc != null && existingProc.MainWindowHandle != IntPtr.Zero)
-                    {
-                        return existingProc.MainWindowHandle;
-                    }
+                    try { Native.ShowWindowAsync(hidden, 9); } catch { }
+                    return hidden;
                 }
 
-                failReason = "无法启动程序: " + (item.ExePath ?? (processName ?? "(空)")) +
-                             (launchError != null ? " (" + launchError + ")" : "");
+                failReason = processRunning
+                    ? "INFO:程序已在后台运行，但没有可显示的窗口，也无法重新启动（" + (item.ExePath ?? (processName ?? "(空)")) + "）"
+                    : "无法启动程序: " + (item.ExePath ?? (processName ?? "(空)")) +
+                      (launchError != null ? " (" + launchError + ")" : "");
                 return IntPtr.Zero;
             }
 
             int waitTimeout = AppLauncher.LaunchWaitTimeoutMs(item, exePath, packaged);
+            // 程序本来就在后台运行，只是等它被唤出来，不需要像冷启动那样等很久
+            if (processRunning && waitTimeout > 10000) waitTimeout = 10000;
             var created = WaitFor(() =>
             {
                 var latest = WindowTools.GetTopLevelWindows();
-                var fresh = FindBestAppWindow(latest, processName, exePath, keyword, used, before, aumids);
+                var fresh = FindBestAppWindow(latest, processName, exePath, keyword, used, before, aumids, item.W, item.H);
                 if (fresh != null) return fresh;
-                return FindBestAppWindow(latest, processName, exePath, "", used, before, aumids);
+                return FindBestAppWindow(latest, processName, exePath, "", used, before, aumids, item.W, item.H);
             }, waitTimeout, true, progress, "仍在等待 " + displayName + " 窗口打开…");
 
             if (created == null)
             {
+                // 有些程序二次启动只是把后台隐藏的主窗口显示出来，窗口可能还没标题：最后按进程找一次隐藏窗口并显示
+                var latestProcesses = string.IsNullOrWhiteSpace(processName) ? new Process[0] : GetProcessesByNameSafe(processName);
+                var hidden = FindHiddenMainWindowForProcesses(latestProcesses, used, before);
+                if (hidden != IntPtr.Zero)
+                {
+                    try { Native.ShowWindowAsync(hidden, 9); } catch { }
+                    return hidden;
+                }
+
+                if (processRunning)
+                {
+                    failReason = "INFO:程序已在后台运行，尝试唤醒后仍没有出现窗口（" + (item.Title ?? processName ?? "") + "）";
+                    return IntPtr.Zero;
+                }
+
                 failReason = packaged
                     ? "等待应用窗口超时（AUMID=" + (aumids.Count > 0 ? aumids[0] : (item.Aumid ?? "?")) + "）"
                     : "等待程序窗口超时 (进程=" + (processName ?? "?") + ")";
@@ -2346,6 +2403,87 @@ namespace WindowLayoutLauncher
         {
             try { return p.MainWindowHandle; }
             catch { return IntPtr.Zero; }
+        }
+
+        private static string NormalizeProcessName(string name)
+        {
+            name = (name ?? "").Trim();
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
+            return name;
+        }
+
+        private static Process[] GetProcessesByNameSafe(string processName)
+        {
+            if (string.IsNullOrWhiteSpace(processName)) return new Process[0];
+            try { return Process.GetProcessesByName(processName); }
+            catch { return new Process[0]; }
+        }
+
+        private static int GetProcessIdSafe(Process p)
+        {
+            try { return p.Id; }
+            catch { return 0; }
+        }
+
+        /// <summary>按进程 ID 找可见顶层窗口（比 Process.MainWindowHandle 可靠，Electron / 多进程应用也能找到）。</summary>
+        private static IntPtr FindVisibleWindowForProcess(int processId, HashSet<IntPtr> used, HashSet<IntPtr> exclude)
+        {
+            if (processId <= 0) return IntPtr.Zero;
+            IntPtr found = IntPtr.Zero;
+            Native.EnumWindows((hWnd, lParam) =>
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                if ((int)pid != processId) return true;
+                if (!Native.IsWindowVisible(hWnd)) return true;
+                if (used != null && used.Contains(hWnd)) return true;
+                if (exclude != null && exclude.Contains(hWnd)) return true;
+                bool iconic = Native.IsIconic(hWnd);
+                Native.RECT rect;
+                if (!Native.GetWindowRect(hWnd, out rect)) return true;
+                if (!iconic && (rect.Right - rect.Left < 80 || rect.Bottom - rect.Top < 60)) return true;
+                found = hWnd;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        /// <summary>找进程被隐藏起来的主窗口（后台 / 托盘运行），恢复时把它重新显示出来。</summary>
+        private static IntPtr FindHiddenMainWindowForProcesses(Process[] processes, HashSet<IntPtr> used, HashSet<IntPtr> exclude)
+        {
+            if (processes == null || processes.Length == 0) return IntPtr.Zero;
+            var ids = new HashSet<int>();
+            foreach (var p in processes)
+            {
+                var id = GetProcessIdSafe(p);
+                if (id > 0) ids.Add(id);
+            }
+            if (ids.Count == 0) return IntPtr.Zero;
+
+            IntPtr best = IntPtr.Zero;
+            long bestArea = 0;
+            Native.EnumWindows((hWnd, lParam) =>
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                if (!ids.Contains((int)pid)) return true;
+                if (Native.IsWindowVisible(hWnd)) return true;
+                if (used != null && used.Contains(hWnd)) return true;
+                if (exclude != null && exclude.Contains(hWnd)) return true;
+                if (Native.GetWindow(hWnd, Native.GW_OWNER) != IntPtr.Zero) return true;
+                if ((Native.GetWindowLong(hWnd, Native.GWL_EXSTYLE) & Native.WS_EX_TOOLWINDOW) != 0) return true;
+                if (Native.GetWindowTextLength(hWnd) <= 0) return true;
+                Native.RECT rect;
+                if (!Native.GetWindowRect(hWnd, out rect)) return true;
+                long area = (long)(rect.Right - rect.Left) * (rect.Bottom - rect.Top);
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = hWnd;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return best;
         }
 
         private static string GetUwpAppUserModelId(string exePath, string processName)
@@ -2375,7 +2513,7 @@ namespace WindowLayoutLauncher
             return processName ?? "";
         }
 
-        private static WindowInfo FindBestAppWindow(List<WindowInfo> windows, string processName, string exePath, string keyword, HashSet<IntPtr> used, HashSet<IntPtr> exclude, List<string> expectedAumids = null)
+        private static WindowInfo FindBestAppWindow(List<WindowInfo> windows, string processName, string exePath, string keyword, HashSet<IntPtr> used, HashSet<IntPtr> exclude, List<string> expectedAumids = null, int targetW = 0, int targetH = 0)
         {
             var candidates = windows
                 .Where(w => !used.Contains(w.Hwnd))
@@ -2393,10 +2531,29 @@ namespace WindowLayoutLauncher
                 if (titled != null) return titled;
             }
 
+            // 同进程有多个窗口（QQ 多个聊天窗、滴答清单多窗口）且标题变了时：
+            // 优先挑尺寸最接近保存时的那个，避免一律抓到最左边那个摆错位置
             return candidates
                 .OrderBy(w => w.IsMinimized ? 1 : 0)
+                .ThenBy(w => SizeDistance(w, targetW, targetH))
                 .ThenBy(w => w.X).ThenBy(w => w.Y)
                 .FirstOrDefault();
+        }
+
+        private static long SizeDistance(WindowInfo window, int targetW, int targetH)
+        {
+            if (targetW <= 0 || targetH <= 0) return 0;
+            int w = window.W, h = window.H;
+            if (window.IsMinimized)
+            {
+                var normal = WindowTools.GetNormalPlacement(window.Hwnd);
+                if (normal.Width > 0 && normal.Height > 0)
+                {
+                    w = normal.Width;
+                    h = normal.Height;
+                }
+            }
+            return Math.Abs(w - targetW) + Math.Abs(h - targetH);
         }
 
         private static bool MatchesAumid(WindowInfo window, List<string> expectedAumids)
@@ -2494,7 +2651,8 @@ namespace WindowLayoutLauncher
         {
             if (window == null) return true;
             if (string.IsNullOrWhiteSpace(window.Title)) return true;
-            if (window.W < 120 || window.H < 90) return true;
+            // 最小化窗口的矩形是 (-32000,-32000) 附近的假尺寸，不能用它判断窗口太小
+            if (!window.IsMinimized && (window.W < 120 || window.H < 90)) return true;
             if (EqualsIgnoreCase(window.Title, "Program Manager")) return true;
 
             var processName = window.ProcessName ?? "";
@@ -4373,8 +4531,10 @@ namespace WindowLayoutLauncher
         public static bool RequiresPackagedActivation(LayoutItem item)
         {
             if (item == null) return false;
-            if (IsValidAumid(item.Aumid)) return true;
-            return IsPackagedAppPath(item.ExePath);
+            if (IsPackagedAppPath(item.ExePath)) return true;
+            // 没有 exe 路径却带 AUMID（旧布局或读不到路径）时才退回 AUMID 激活；
+            // 普通桌面程序（QQ、滴答清单等自己设了 AppUserModelID 的 Electron 应用）仍按 exe 启动
+            return string.IsNullOrWhiteSpace(item.ExePath) && IsValidAumid(item.Aumid);
         }
 
         private static string ReadAumidFromHandle(IntPtr handle)
@@ -4984,7 +5144,9 @@ namespace WindowLayoutLauncher
             {
                 "notion.exe", "obsidian.exe", "code.exe", "cursor.exe", "discord.exe",
                 "slack.exe", "spotify.exe", "ms-teams.exe", "teams.exe", "figma.exe",
-                "whatsapp.exe", "localsend_app.exe"
+                "whatsapp.exe", "localsend_app.exe",
+                "ticktick.exe", "qq.exe", "weixin.exe", "wechat.exe", "wxwork.exe",
+                "dingtalk.exe", "feishu.exe", "lark.exe", "telegram.exe"
             };
             return fragile.Contains(name);
         }
@@ -5015,6 +5177,16 @@ namespace WindowLayoutLauncher
 
         [DllImport("user32.dll")]
         public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        public const uint GW_OWNER = 4;
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
