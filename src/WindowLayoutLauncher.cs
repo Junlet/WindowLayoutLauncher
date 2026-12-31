@@ -4715,7 +4715,15 @@ namespace WindowLayoutLauncher
         protected override void OnPaint(PaintEventArgs pevent)
         {
             pevent.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            pevent.Graphics.Clear(SurfaceColor);
+            if (SurfaceColor.A == 0)
+            {
+                // 透明底：按主窗口的竖向渐变填充按钮背景，避免出现矩形色块或透明绘制伪影。
+                PaintWindowGradient(pevent.Graphics);
+            }
+            else
+            {
+                pevent.Graphics.Clear(SurfaceColor);
+            }
             var rect = new Rectangle(4, 4, Width - 9, Height - 9);
             Color fill;
             Color text;
@@ -4749,6 +4757,34 @@ namespace WindowLayoutLauncher
                 pevent.Graphics.FillPath(brush, path);
                 pevent.Graphics.DrawPath(pen, path);
                 TextRenderer.DrawText(pevent.Graphics, Text, Font, rect, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        /// <summary>用主窗口同款竖向渐变填充当前按钮区域（按按钮在主窗口客户区中的纵向位置取样）。</summary>
+        private void PaintWindowGradient(Graphics g)
+        {
+            var form = FindForm();
+            if (form == null)
+            {
+                g.Clear(UiTheme.WindowBottom);
+                return;
+            }
+            int offsetY = 0;
+            try
+            {
+                var screen = PointToScreen(Point.Empty);
+                offsetY = form.PointToClient(screen).Y;
+            }
+            catch
+            {
+                offsetY = 0;
+            }
+            int formHeight = Math.Max(1, form.ClientSize.Height);
+            using (var brush = new LinearGradientBrush(
+                new Rectangle(0, -offsetY, Math.Max(1, Width), formHeight),
+                UiTheme.WindowTop, UiTheme.WindowBottom, 90F))
+            {
+                g.FillRectangle(brush, ClientRectangle);
             }
         }
     }
@@ -5810,10 +5846,11 @@ namespace WindowLayoutLauncher
             var surface = panel == null ? parent.BackColor : panel.FillColor;
             if (surface == Color.Transparent || surface.A == 0)
             {
-                surface = UiTheme.WindowBottom;
+                surface = Color.Transparent;
             }
             button.SurfaceColor = surface;
-            button.BackColor = surface;
+            // BackColor 保持不透明，透明底由 OnPaint 里的渐变自己画，避免 WinForms 透明背景的绘制伪影。
+            button.BackColor = surface.A == 0 ? UiTheme.WindowBottom : surface;
             button.Font = new Font("Microsoft YaHei UI", 9F, primary ? FontStyle.Bold : FontStyle.Regular);
             button.Click += handler;
             if (!(parent is TableLayoutPanel))
