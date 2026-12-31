@@ -8189,7 +8189,10 @@ namespace WindowLayoutLauncher
 
         private void HideToTray()
         {
-            ShowInTaskbar = true;
+            // 点"关闭"= 彻底藏进托盘：任务栏不占位，只留托盘图标（热键、托盘菜单继续工作）。
+            // 从托盘重新打开走 ShowMainWindow，会把 ShowInTaskbar 恢复为 true 并正常显示。
+            ShowInTaskbar = false;
+            Hide();
             WindowState = FormWindowState.Minimized;
         }
 
@@ -8236,7 +8239,8 @@ namespace WindowLayoutLauncher
             base.OnResize(e);
             if (WindowState == FormWindowState.Minimized)
             {
-                HideToTray();
+                // 最小化保持任务栏按钮不变；只有点"关闭"才彻底藏进托盘（HideToTray）
+                ShowInTaskbar = true;
             }
         }
 
