@@ -65,7 +65,7 @@ if (-not (Test-Path -LiteralPath $icon)) {
     throw "Cannot find app icon: $icon"
 }
 
-$refs = @("System.Windows.Forms", "System.Drawing", "System.Runtime.Serialization", "System.Management", "UIAutomationClient", "UIAutomationTypes", "Microsoft.CSharp")
+$refs = @("System.Windows.Forms", "System.Drawing", "System.Runtime.Serialization", "System.Management", "UIAutomationClient", "UIAutomationTypes", "WindowsBase", "Microsoft.CSharp")
 $refArgs = @()
 foreach ($r in $refs) {
     $p = Resolve-Assembly $r

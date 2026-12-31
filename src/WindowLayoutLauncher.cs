@@ -2495,7 +2495,15 @@ namespace WindowLayoutLauncher
                 // 完全没有可见窗口（后台 / 托盘运行）：优先调用应用自己的托盘图标唤起。
                 // QQ、微信这类自绘窗口被直接 ShowWindow 后内部状态不同步（内容点不动、拖不动），
                 // 走它们自己的托盘唤起路径才能得到完全正常的窗口。
-                if (TrayIconInvoker.TryInvoke(processName, item.Title))
+                if (TrayIconInvoker.TryInvoke(processName, item.Title, () =>
+                {
+                    foreach (var proc in runningProcesses)
+                    {
+                        var h = FindVisibleWindowForProcess(GetProcessIdSafe(proc), used, before);
+                        if (h != IntPtr.Zero) return h;
+                    }
+                    return IntPtr.Zero;
+                }))
                 {
                     var revivedObj = WaitFor<object>(() =>
                     {
@@ -4718,19 +4726,36 @@ namespace WindowLayoutLauncher
     /// 只有走它们自己的托盘唤起路径才能得到完全正常的窗口。</summary>
     public static class TrayIconInvoker
     {
-        public static bool TryInvoke(string processName, string title)
+        [DllImport("user32.dll")]
+        private static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private const uint MouseEventLeftDown = 0x0002;
+        private const uint MouseEventLeftUp = 0x0004;
+        private const uint KeyEventKeyUp = 0x0002;
+        private const byte VkEscape = 0x1B;
+
+        /// <summary>
+        /// 通过托盘图标唤起应用（等同用户点一下托盘）。windowProbe 返回目标应用当前已出现的窗口句柄
+        /// （IntPtr.Zero 表示还没出现），用来确认托盘调用真的生效；不传则只确认"动作执行了"。
+        /// </summary>
+        public static bool TryInvoke(string processName, string title, Func<IntPtr> windowProbe = null)
         {
             if (string.IsNullOrWhiteSpace(processName) && string.IsNullOrWhiteSpace(title)) return false;
             bool ok = false;
             // UIA 调用可能被忙目标卡住：放到后台线程限时执行，超时就走 ShowWindow 回退
             var worker = new Thread(() =>
             {
-                try { ok = InvokeCore(processName, title); } catch { ok = false; }
+                try { ok = InvokeCore(processName, title, windowProbe); } catch { ok = false; }
             });
             worker.SetApartmentState(ApartmentState.MTA);
             worker.IsBackground = true;
             worker.Start();
-            if (!worker.Join(5000))
+            // 展开溢出飞出窗 + 等窗口出现 + 真实点击兜底，最坏情况比单纯 Invoke 慢，限时放宽
+            if (!worker.Join(15000))
             {
                 // 不能 Abort：UIA 卡在原生调用里时 Abort 要等调用返回才生效，还会留下 COM 状态不一致的线程。
                 // worker 是后台线程，超时后放任它自己结束，调用方直接走 ShowWindow 回退。
@@ -4739,28 +4764,114 @@ namespace WindowLayoutLauncher
             return ok;
         }
 
-        private static bool InvokeCore(string processName, string title)
+        private static bool InvokeCore(string processName, string title, Func<IntPtr> windowProbe)
         {
             var desktop = WA.AutomationElement.RootElement;
             var tray = desktop.FindFirst(WA.TreeScope.Children,
                 new WA.PropertyCondition(WA.AutomationElement.ClassNameProperty, "Shell_TrayWnd"));
             var icon = FindTrayIcon(tray, processName, title);
+            bool flyoutOpened = false;
             if (icon == null)
             {
-                // 图标被收纳进溢出区：在溢出窗口里再找一次
-                var overflow = desktop.FindFirst(WA.TreeScope.Children,
-                    new WA.PropertyCondition(WA.AutomationElement.ClassNameProperty, "TopLevelWindowForOverflowXamlIsland"));
-                if (overflow != null) icon = FindTrayIcon(overflow, processName, title);
+                // 图标被收纳进溢出区：Win11 溢出窗口的 UIA 树只在飞出窗打开时才暴露内容，
+                // 必须先点"显示隐藏的图标"把飞出窗展开，再在里面找（WorkBuddy / Epic 的图标都在这里）
+                var chevron = FindChevron(tray);
+                if (chevron != null)
+                {
+                    InvokeElement(chevron);
+                    Thread.Sleep(1200);
+                    flyoutOpened = true;
+                    var overflow = desktop.FindFirst(WA.TreeScope.Children,
+                        new WA.PropertyCondition(WA.AutomationElement.ClassNameProperty, "TopLevelWindowForOverflowXamlIsland"));
+                    if (overflow != null) icon = FindTrayIcon(overflow, processName, title);
+                }
             }
-            if (icon == null) return false;
+            if (icon == null)
+            {
+                if (flyoutOpened) CloseFlyout();
+                return false;
+            }
 
             var invoke = icon.GetCurrentPattern(WA.InvokePattern.Pattern) as WA.InvokePattern;
+            bool acted = false;
             if (invoke != null)
             {
                 invoke.Invoke();
-                return true;
+                acted = true;
             }
-            return false;
+
+            if (windowProbe == null)
+            {
+                if (flyoutOpened) CloseFlyout();
+                return acted;
+            }
+
+            // InvokePattern 对部分 XAML 溢出按钮不触发应用回调（WorkBuddy / Epic 实测）：
+            // 先等一小会儿，窗口没出现就改用真实鼠标点击图标中心（等同用户亲手点）。
+            for (int i = 0; i < 12; i++)
+            {
+                Thread.Sleep(250);
+                if (windowProbe() != IntPtr.Zero) { if (flyoutOpened) CloseFlyout(); return true; }
+            }
+            ClickElement(icon);
+            for (int i = 0; i < 12; i++)
+            {
+                Thread.Sleep(250);
+                if (windowProbe() != IntPtr.Zero) { if (flyoutOpened) CloseFlyout(); return true; }
+            }
+            if (flyoutOpened) CloseFlyout();
+            return acted;
+        }
+
+        private static WA.AutomationElement FindChevron(WA.AutomationElement tray)
+        {
+            if (tray == null) return null;
+            var buttons = tray.FindAll(WA.TreeScope.Descendants, WA.Condition.TrueCondition);
+            foreach (WA.AutomationElement el in buttons)
+            {
+                var name = (el.Current.Name ?? "").Trim();
+                if (name.Length == 0) continue;
+                if (name.IndexOf("显示隐藏", StringComparison.Ordinal) >= 0 ||
+                    name.IndexOf("Show hidden", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return el;
+            }
+            return null;
+        }
+
+        private static void InvokeElement(WA.AutomationElement el)
+        {
+            if (el == null) return;
+            var invoke = el.GetCurrentPattern(WA.InvokePattern.Pattern) as WA.InvokePattern;
+            if (invoke != null)
+            {
+                invoke.Invoke();
+                return;
+            }
+            ClickElement(el);
+        }
+
+        private static void ClickElement(WA.AutomationElement el)
+        {
+            try
+            {
+                var r = el.Current.BoundingRectangle;
+                if (r.Width <= 0 || r.Height <= 0) return;
+                int x = (int)(r.Left + r.Width / 2);
+                int y = (int)(r.Top + r.Height / 2);
+                SetCursorPos(x, y);
+                Thread.Sleep(120);
+                mouse_event(MouseEventLeftDown, 0, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(60);
+                mouse_event(MouseEventLeftUp, 0, 0, 0, UIntPtr.Zero);
+            }
+            catch { }
+        }
+
+        private static void CloseFlyout()
+        {
+            keybd_event(VkEscape, 0, 0, UIntPtr.Zero);
+            Thread.Sleep(60);
+            keybd_event(VkEscape, 0, KeyEventKeyUp, UIntPtr.Zero);
         }
 
         private static WA.AutomationElement FindTrayIcon(WA.AutomationElement container, string processName, string title)
