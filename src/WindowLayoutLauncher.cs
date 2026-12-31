@@ -4256,6 +4256,26 @@ namespace WindowLayoutLauncher
             return GetForegroundWindow() == hwnd;
         }
 
+        /// <summary>把弹出面板切到前台。系统通常不允许后台进程抢焦点，失败时轻敲一次 ALT 再试（模拟输入后允许切换前台）。</summary>
+        public static bool ForcePopupForeground(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            if (ForceForeground(hwnd)) return true;
+            try
+            {
+                const byte vkMenu = 0x12;
+                const uint keyUp = 0x0002;
+                keybd_event(vkMenu, 0, 0u, UIntPtr.Zero);
+                bool ok = ForceForeground(hwnd);
+                keybd_event(vkMenu, 0, keyUp, UIntPtr.Zero);
+                return ok;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         /// <summary>把窗口激活后，用地址栏打开一个网址（比特浏览器等无法用命令行加标签时使用）。</summary>
         public static void NavigateInWindow(IntPtr hwnd, string url)
         {
@@ -6186,7 +6206,7 @@ namespace WindowLayoutLauncher
                 }
             };
             panel.Show();
-            Native.ForceForeground(panel.Handle);
+            Native.ForcePopupForeground(panel.Handle);
             if (Visible && WindowState != FormWindowState.Minimized)
             {
                 statusLabel.Text = "快捷布局面板已打开：" + layouts.Count + " 个布局。点击或回车即可恢复。";
@@ -9411,6 +9431,8 @@ namespace WindowLayoutLauncher
         private static readonly Color HotkeyColor = Color.FromArgb(110, 110, 110);
         private static readonly Color RowHover = Color.FromArgb(238, 238, 238);
         private static readonly Color BorderColor = Color.FromArgb(208, 208, 208);
+        // 面板拿不到前台焦点时的兜底：轮询这些鼠标按键，检测“点击面板外部”后自动收起
+        private static readonly int[] PollButtons = { 0x01, 0x02, 0x04, 0x05, 0x06 };
 
         private readonly List<LayoutSummary> layouts;
         private readonly int viewportHeight;
@@ -9419,6 +9441,9 @@ namespace WindowLayoutLauncher
         private int selectedIndex;
         private int scrollTop;
         private bool closing;
+        private bool everActive;
+        private bool[] buttonWasDown;
+        private System.Windows.Forms.Timer presenceTimer;
         private Font nameFont;
         private Font hotkeyFont;
 
@@ -9505,7 +9530,65 @@ namespace WindowLayoutLauncher
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            try { Native.ForceForeground(Handle); } catch { }
+            try { Native.ForcePopupForeground(Handle); } catch { }
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                everActive = Native.GetForegroundWindow() == Handle;
+                buttonWasDown = new bool[PollButtons.Length];
+                for (int i = 0; i < PollButtons.Length; i++)
+                {
+                    buttonWasDown[i] = (Native.GetAsyncKeyState(PollButtons[i]) & 0x8000) != 0;
+                }
+                presenceTimer = new System.Windows.Forms.Timer { Interval = 50 };
+                presenceTimer.Tick += (s, ev) => CheckPresence();
+                presenceTimer.Start();
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>兜底收起逻辑：焦点离开、或未拿到焦点时点击面板外部，都立即关闭面板。</summary>
+        private void CheckPresence()
+        {
+            try
+            {
+                if (closing || IsDisposed || !IsHandleCreated) return;
+                if (Native.GetForegroundWindow() == Handle)
+                {
+                    everActive = true;
+                    for (int i = 0; i < PollButtons.Length; i++)
+                    {
+                        buttonWasDown[i] = (Native.GetAsyncKeyState(PollButtons[i]) & 0x8000) != 0;
+                    }
+                    return;
+                }
+                if (everActive)
+                {
+                    // 曾经激活过，现在焦点已经给了别的窗口（点击其他程序、桌面或任务栏）
+                    closing = true;
+                    Close();
+                    return;
+                }
+                bool inside = Bounds.Contains(Cursor.Position);
+                bool clickedOutside = false;
+                for (int i = 0; i < PollButtons.Length; i++)
+                {
+                    bool down = (Native.GetAsyncKeyState(PollButtons[i]) & 0x8000) != 0;
+                    if (down && !buttonWasDown[i] && !inside) clickedOutside = true;
+                    buttonWasDown[i] = down;
+                }
+                if (clickedOutside)
+                {
+                    closing = true;
+                    Close();
+                }
+            }
+            catch
+            {
+                // 面板正在关闭/释放时忽略轮询异常
+            }
         }
 
         protected override void OnDeactivate(EventArgs e)
@@ -9521,6 +9604,12 @@ namespace WindowLayoutLauncher
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             closing = true;
+            if (presenceTimer != null)
+            {
+                presenceTimer.Stop();
+                presenceTimer.Dispose();
+                presenceTimer = null;
+            }
             base.OnFormClosing(e);
         }
 
@@ -9528,6 +9617,12 @@ namespace WindowLayoutLauncher
         {
             if (disposing)
             {
+                if (presenceTimer != null)
+                {
+                    presenceTimer.Stop();
+                    presenceTimer.Dispose();
+                    presenceTimer = null;
+                }
                 if (nameFont != null) nameFont.Dispose();
                 if (hotkeyFont != null) hotkeyFont.Dispose();
             }
