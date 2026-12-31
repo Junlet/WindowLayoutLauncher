@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using WA = System.Windows.Automation;
 using System.Runtime.InteropServices.ComTypes;
 
 namespace WindowLayoutLauncher
@@ -2284,7 +2285,30 @@ namespace WindowLayoutLauncher
                     failReason = "INFO:程序已在运行，但没有更多可摆放的窗口";
                     return IntPtr.Zero;
                 }
-                // 完全没有可见窗口（后台 / 托盘运行）：先尝试显示被隐藏的主窗口。
+                // 完全没有可见窗口（后台 / 托盘运行）：优先调用应用自己的托盘图标唤起。
+                // QQ、微信这类自绘窗口被直接 ShowWindow 后内部状态不同步（内容点不动、拖不动），
+                // 走它们自己的托盘唤起路径才能得到完全正常的窗口。
+                if (TrayIconInvoker.TryInvoke(processName, item.Title))
+                {
+                    var revivedObj = WaitFor<object>(() =>
+                    {
+                        var latest = WindowTools.GetTopLevelWindows();
+                        var win = FindBestAppWindow(latest, processName, exePath, keyword, used, before, aumids, item.W, item.H);
+                        if (win != null) return win.Hwnd;
+                        foreach (var proc in runningProcesses)
+                        {
+                            var h = FindVisibleWindowForProcess(GetProcessIdSafe(proc), used, before);
+                            if (h != IntPtr.Zero) return h;
+                        }
+                        return null;
+                    }, 8000, true, progress, "正在通过托盘唤出 " + (item.Title ?? processName ?? "应用") + "…");
+                    if (revivedObj is IntPtr && (IntPtr)revivedObj != IntPtr.Zero)
+                    {
+                        return (IntPtr)revivedObj;
+                    }
+                }
+
+                // 托盘里找不到图标（图标被禁用 / 系统差异）：回退为显示被隐藏的主窗口。
                 // 找不到就不动它——不要重新启动 exe，QQ 这类允许多开的程序会直接再开一个实例（托盘里出现第二个图标）
                 var hiddenMain = FindHiddenMainWindowForProcesses(runningProcesses, used, before, keyword);
                 if (hiddenMain != IntPtr.Zero)
@@ -2461,6 +2485,18 @@ namespace WindowLayoutLauncher
             try { Native.ShowWindowAsync(hwnd, 9); } catch { }
             try { Native.SetWindowPos(hwnd, Native.HWND_TOP, 0, 0, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_SHOWWINDOW); } catch { }
             try { Native.ForcePopupForeground(hwnd); } catch { }
+            // 应用从托盘被外部显示后内部状态机不同步（微信实测：内容能点但拖不动），
+            // 走一遍它自己的最小化→还原让状态机复位，再重新置顶激活。
+            try
+            {
+                Native.PostMessage(hwnd, 0x0112, (IntPtr)0xF020, IntPtr.Zero); // WM_SYSCOMMAND / SC_MINIMIZE
+                Thread.Sleep(250);
+                Native.PostMessage(hwnd, 0x0112, (IntPtr)0xF120, IntPtr.Zero); // WM_SYSCOMMAND / SC_RESTORE
+                Thread.Sleep(250);
+                Native.SetWindowPos(hwnd, Native.HWND_TOP, 0, 0, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOMOVE | Native.SWP_SHOWWINDOW);
+                Native.ForcePopupForeground(hwnd);
+            }
+            catch { }
         }
 
         /// <summary>找进程被隐藏起来的主窗口（后台 / 托盘运行），恢复时把它重新显示出来。</summary>
@@ -4468,6 +4504,97 @@ namespace WindowLayoutLauncher
     /// 支持普通桌面程序、Microsoft Store / UWP 应用（AUMID + COM 激活，失败回退 shell:AppsFolder）、
     /// Obsidian 仓库直链，以及慢启动应用的耐心等待。
     /// </summary>
+    /// <summary>通过 UIA 调用应用自己的托盘图标唤起窗口（等同用户左键单击托盘图标）。
+    /// QQ、微信这类自绘窗口被直接 ShowWindow 后应用内部状态不同步：内容区点不动、拖不动，
+    /// 只有走它们自己的托盘唤起路径才能得到完全正常的窗口。</summary>
+    public static class TrayIconInvoker
+    {
+        public static bool TryInvoke(string processName, string title)
+        {
+            if (string.IsNullOrWhiteSpace(processName) && string.IsNullOrWhiteSpace(title)) return false;
+            bool ok = false;
+            // UIA 调用可能被忙目标卡住：放到后台线程限时执行，超时就走 ShowWindow 回退
+            var worker = new Thread(() =>
+            {
+                try { ok = InvokeCore(processName, title); } catch { ok = false; }
+            });
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.IsBackground = true;
+            worker.Start();
+            if (!worker.Join(5000))
+            {
+                try { worker.Abort(); } catch { }
+                return false;
+            }
+            return ok;
+        }
+
+        private static bool InvokeCore(string processName, string title)
+        {
+            var desktop = WA.AutomationElement.RootElement;
+            var tray = desktop.FindFirst(WA.TreeScope.Children,
+                new WA.PropertyCondition(WA.AutomationElement.ClassNameProperty, "Shell_TrayWnd"));
+            var icon = FindTrayIcon(tray, processName, title);
+            if (icon == null)
+            {
+                // 图标被收纳进溢出区：在溢出窗口里再找一次
+                var overflow = desktop.FindFirst(WA.TreeScope.Children,
+                    new WA.PropertyCondition(WA.AutomationElement.ClassNameProperty, "TopLevelWindowForOverflowXamlIsland"));
+                if (overflow != null) icon = FindTrayIcon(overflow, processName, title);
+            }
+            if (icon == null) return false;
+
+            var invoke = icon.GetCurrentPattern(WA.InvokePattern.Pattern) as WA.InvokePattern;
+            if (invoke != null)
+            {
+                invoke.Invoke();
+                return true;
+            }
+            return false;
+        }
+
+        private static WA.AutomationElement FindTrayIcon(WA.AutomationElement container, string processName, string title)
+        {
+            if (container == null) return null;
+            var buttons = container.FindAll(WA.TreeScope.Descendants, WA.Condition.TrueCondition);
+            WA.AutomationElement loose = null;
+            foreach (WA.AutomationElement el in buttons)
+            {
+                var name = (el.Current.Name ?? "").Trim();
+                if (name.Length == 0) continue;
+                var cls = el.Current.ClassName ?? "";
+                // 排除任务栏上的窗口按钮（"QQ - 1 个运行窗口"这种）
+                if (cls.IndexOf("TaskListButton", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (MatchesIconName(name, processName, title)) return el;
+                if (loose == null && ContainsIconName(name, processName, title)) loose = el;
+            }
+            return loose;
+        }
+
+        private static bool MatchesIconName(string name, string processName, string title)
+        {
+            var pn = (processName ?? "").Trim();
+            var tt = (title ?? "").Trim();
+            if (pn.Length > 0 &&
+                (string.Equals(name, pn, StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith(pn + " ", StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith(pn + ":", StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith(pn + "(" , StringComparison.OrdinalIgnoreCase)))
+                return true;
+            if (tt.Length > 1 && string.Equals(name, tt, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        private static bool ContainsIconName(string name, string processName, string title)
+        {
+            var pn = (processName ?? "").Trim();
+            var tt = (title ?? "").Trim();
+            if (tt.Length > 1 && name.Contains(tt)) return true;
+            if (pn.Length > 1 && name.Contains(pn)) return true;
+            return false;
+        }
+    }
+
     public static class AppLauncher
     {
         private const int ErrorInsufficientBuffer = 122;
