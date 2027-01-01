@@ -8145,6 +8145,11 @@ namespace WindowLayoutLauncher
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
             trayIcon.DoubleClick += (s, e) => ShowMainWindow();
+            // 左键单击托盘图标直接打开主窗口（右键仍弹出菜单）
+            trayIcon.MouseClick += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left) ShowMainWindow();
+            };
             // 每次右键打开菜单时重建：布局列表从磁盘现读，刚删掉的布局不会残留
             trayMenu.Opening += (s, e) => RebuildTrayMenu();
             RebuildTrayMenu();
